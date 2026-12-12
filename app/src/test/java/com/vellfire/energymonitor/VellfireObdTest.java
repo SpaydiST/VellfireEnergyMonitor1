@@ -92,9 +92,10 @@ public class VellfireObdTest {
         // 2. Charging at idle: stopped + engine running
         state.speed = 0;
         state.rpm = 1150;
+        state.current = -12.6;
         ObdManager.computeHybridFlow(state);
         assertEquals(HybridState.Mode.CHARGING_IDLE, state.mode);
-        assertTrue(state.current < 0);
+        assertEquals(-12.6, state.current, 0.001);
     }
 
     @Test
@@ -106,5 +107,62 @@ public class VellfireObdTest {
 
         state.current = -20.0;
         assertEquals(-5.8, state.getPowerKw(), 0.001);
+    }
+
+    @Test
+    public void missingTelemetryIsNeverInvented() {
+        HybridState s = new HybridState();
+        assertTrue(Double.isNaN(s.soc));
+        assertTrue(Double.isNaN(s.getPowerKw()));
+        s.rpm = 0;
+        s.speed = 55;
+        ObdManager.computeFlow(s, VehicleProfile.EV_R);
+        assertEquals(HybridState.Mode.COAST, s.mode);
+        s.rpm = 1100;
+        s.speed = 0;
+        ObdManager.computeHybridFlow(s);
+        assertEquals(HybridState.Mode.IDLE, s.mode);
+        assertTrue(Double.isNaN(s.current));
+        s.speed = -1;
+        ObdManager.computeHybridFlow(s);
+        assertEquals(HybridState.Mode.UNKNOWN, s.mode);
+    }
+
+    @Test
+    public void standardSignalsAndMissingResponses() {
+        HybridState s = new HybridState();
+        ObdManager.parseStandard("42", "414236B0>", s);
+        ObdManager.parseStandard("04", "4104FF>", s);
+        ObdManager.parseStandard("05", "41057C>", s);
+        ObdManager.parseStandard("11", "411133>", s);
+        assertEquals(14.0, s.ecuVoltage, 0.001);
+        assertEquals(100.0, s.load, 0.001);
+        assertEquals(84.0, s.coolant, 0.001);
+        assertEquals(20.0, s.throttle, 0.001);
+        ObdManager.parseStandard("42", "NODATA", s);
+        assertTrue(Double.isNaN(s.ecuVoltage));
+        assertTrue(Double.isNaN(s.voltage));
+    }
+
+    @Test
+    public void profilesRoutePowerToTheSelectedAxles() {
+        assertTrue(VehicleProfile.VELLFIRE.front());
+        assertTrue(VehicleProfile.VELLFIRE.rear());
+        assertFalse(VehicleProfile.VELLFIRE.shaft());
+        assertFalse(VehicleProfile.EV_R.front());
+        assertTrue(VehicleProfile.EV_R.rear());
+        assertTrue(VehicleProfile.ICE_A.shaft());
+        assertFalse(VehicleProfile.HEV_F.rear());
+        for (VehicleProfile car : VehicleProfile.values()) {
+            assertEquals(car, VehicleProfile.restore(car.name()));
+            HybridState s = new HybridState();
+            s.speed = 32;
+            s.rpm = car.hasEngine() ? 2000 : 0;
+            s.current = 12.5;
+            ObdManager.computeFlow(s,car);
+            assertEquals(!car.hasBattery() ? HybridState.Mode.ENGINE_DRIVE
+                    : car.hasEngine() ? HybridState.Mode.HYBRID_ASSIST : HybridState.Mode.EV_DRIVE, s.mode);
+            assertEquals(12.5, s.current, 0.001);
+        }
     }
 }

@@ -1,763 +1,609 @@
 package com.vellfire.energymonitor;
 
 import android.content.Context;
-import android.graphics.Canvas;
-import android.graphics.Color;
-import android.graphics.DashPathEffect;
-import android.graphics.LinearGradient;
-import android.graphics.Paint;
-import android.graphics.Path;
-import android.graphics.PathMeasure;
-import android.graphics.RadialGradient;
-import android.graphics.RectF;
-import android.graphics.Shader;
+import android.graphics.*;
 import android.util.AttributeSet;
 import android.view.View;
 
-import androidx.annotation.Nullable;
+import java.util.Locale;
 
-/**
- * Cohesive 3D-Perspective Toyota OEM Energy Monitor View.
- * Features unified camera perspective, drop shadows, spinning 3D 5-spoke wheels,
- * vibrating & pulley-spinning ICE engine, spinning electric motor rotor,
- * and live animated HV battery pack.
- */
-public class EnergyFlowView extends View {
+/** Landscape energy display. All dimensions below are in design units. */
+public final class EnergyFlowView extends View {
+    private static final int ICE = 0xFFFFAD56, EV = 0xFF42DEFF, REGEN = 0xFF55F5AE;
+    private static final int WHITE = 0xFFF0F7FC, MUTED = 0xFF97ADC0, NIGHT = 0xFF060C12;
+    private static final Typeface MEDIUM = Typeface.create("sans-serif-medium", Typeface.NORMAL);
+    private static final Typeface BOLD = Typeface.create("sans-serif", Typeface.BOLD);
+    private static final Typeface LOGO = Typeface.create("sans-serif", Typeface.BOLD_ITALIC);
+    private final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
+    private final Path shape = new Path(), arrow = new Path();
+    private final Paint image = new Paint(Paint.FILTER_BITMAP_FLAG);
+    private final String[] numbers = new String[6];
+    private static final String[] LABELS = {"Скорость", "Обороты", "Мощность ВВБ", "Напряжение", "Ток", "Темп. ВВБ"};
+    private static final String[] UNITS = {"км/ч", "об/мин", "кВт", "В", "А", "°C"};
+    private final float[] level = new float[6];
+    private final float[] goal = new float[6];
+    private static final int ENGINE = 0, DRIVE = 1, RETURN = 2, CHARGE = 3, ELECTRIC = 4, GAS = 5;
+    private final Track engine = new Track(402,149, 305,149, 305,205);
+    private final Track motor = new Track(405,283, 305,283, 305,227);
+    private final Track cable = new Track(676,216, 591,216, 591,283, 523,283);
+    private final Track refill = new Track(591,216, 676,216);
+    private final Track generator = new Track(525,149, 591,149, 591,216);
+    private final Track upper = new Track(288,204, 288,97);
+    private final Track lower = new Track(288,228, 288,335);
+    private final Track[] routes = {engine, motor, cable, generator, upper, lower};
 
-    private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
-    private final Paint glowPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-    private final Paint shadowPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-    private final Paint textPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-    private final Paint arrowHeadPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private Bitmap plate;
+    private float scale, centerX, centerY, bodyScale;
+    private String title = "", percent = "";
+    private int accent = MUTED;
+    private boolean demo, online, valid;
+    private float soc, targetSoc, roadSpeed, targetSpeed, watts, rpm;
+    private float phase, tread, rotor;
+    private long previousTime;
 
-    private HybridState hybridState = new HybridState();
-    private float animPhase = 0f;
-    private float wheelAngle = 0f;
-    private float pulleyAngle = 0f;
-    private float motorAngle = 0f;
-    private float timeSec = 0f;
-    private long lastFrameTime = 0L;
-
-    // Unified Layout Geometry (matching classic Toyota OEM Energy Monitor)
-    private final RectF carBody = new RectF();
-    private final RectF wheelFL = new RectF();
-    private final RectF wheelFR = new RectF();
-    private final RectF wheelRL = new RectF();
-    private final RectF wheelRR = new RectF();
-
-    private final RectF boxEngine = new RectF();
-    private final RectF boxMotor = new RectF();
-    private final RectF boxBattery = new RectF();
-
-    private float frontAxleX, rearAxleX;
-
-    // Parallel OEM Highways:
-    private final Path pathEngToFrontSplitTop = new Path();
-    private final Path pathEngToFrontSplitBot = new Path();
-    private final Path pathEngToMotor = new Path();
-    private final Path pathEngToRearSplitTop = new Path();
-    private final Path pathEngToRearSplitBot = new Path();
-
-    private final Path pathBattToMotor = new Path();
-    private final Path pathMotorToFrontTop = new Path();
-    private final Path pathMotorToFrontBot = new Path();
-    private final Path pathMotorToRearTop = new Path();
-    private final Path pathMotorToRearBot = new Path();
-
-    private final PathMeasure pathMeasure = new PathMeasure();
-    private final float[] pos = new float[2];
-    private final float[] tan = new float[2];
-
-    // Classic Toyota OEM Colors
-    private final int COLOR_ORANGE_ICE = Color.parseColor("#FF6D1F");
-    private final int COLOR_YELLOW_EV = Color.parseColor("#FFD600");
-    private final int COLOR_GREEN_REGEN = Color.parseColor("#00E676");
-    private final int COLOR_CYAN_BATT = Color.parseColor("#00E5FF");
-    private final int COLOR_TRACK_IDLE = Color.parseColor("#13305C");
-
-    public EnergyFlowView(Context context) {
-        super(context);
-        init();
-    }
-
-    public EnergyFlowView(Context context, @Nullable AttributeSet attrs) {
+    public EnergyFlowView(Context context) { this(context, null); }
+    public EnergyFlowView(Context context, AttributeSet attrs) {
         super(context, attrs);
-        init();
+        p.setStrokeCap(Paint.Cap.ROUND);
+        p.setStrokeJoin(Paint.Join.ROUND);
+        p.setTextAlign(Paint.Align.CENTER);
+        arrow.moveTo(-6,-6);
+        arrow.lineTo(3,0);
+        arrow.lineTo(-6,6);
     }
 
-    public EnergyFlowView(Context context, @Nullable AttributeSet attrs, int defStyleAttr) {
-        super(context, attrs, defStyleAttr);
-        init();
+    private static String decimal(double v) {
+        return String.format(Locale.getDefault(), "%.1f", v);
     }
 
-    private void init() {
-        textPaint.setColor(Color.WHITE);
-        textPaint.setTextAlign(Paint.Align.CENTER);
-        textPaint.setFakeBoldText(true);
-        textPaint.setShadowLayer(4f, 0f, 2f, Color.BLACK);
-
-        arrowHeadPaint.setStyle(Paint.Style.FILL_AND_STROKE);
-        arrowHeadPaint.setStrokeJoin(Paint.Join.ROUND);
-
-        shadowPaint.setStyle(Paint.Style.FILL);
-        shadowPaint.setColor(Color.parseColor("#66000000"));
-    }
-
-    public void updateState(HybridState state) {
-        this.hybridState = state;
+    public void updateState(HybridState s) {
+        demo = s.isDemoMode;
+        online = !demo && s.isConnected;
+        targetSpeed = Math.max(0, s.speed);
+        rpm = Math.max(0, s.rpm);
+        watts = (float) Math.abs(s.getPowerKw());
+        targetSoc = Math.max(0, Math.min(100, (float) s.soc));
+        if (!valid) soc = targetSoc;
+        valid = true;
+        percent = decimal(targetSoc) + "%";
+        numbers[0] = Integer.toString(s.speed);
+        numbers[1] = Integer.toString(s.rpm);
+        numbers[2] = decimal(s.getPowerKw());
+        numbers[3] = decimal(s.voltage);
+        numbers[4] = decimal(s.current);
+        numbers[5] = decimal(s.batteryTemp);
+        java.util.Arrays.fill(goal, 0);
+        switch (s.mode) {
+            case HYBRID_ASSIST:
+                title = "Гибридный разгон";
+                accent = ICE;
+                goal[ENGINE] = goal[DRIVE] = goal[ELECTRIC] = goal[GAS] = 1;
+                break;
+            case EV_DRIVE:
+                title = "Электротяга";
+                accent = EV;
+                goal[DRIVE] = goal[ELECTRIC] = 1;
+                break;
+            case REGENERATION:
+                title = "Рекуперация";
+                accent = REGEN;
+                goal[RETURN] = goal[ELECTRIC] = 1;
+                break;
+            case CHARGING_IDLE:
+                title = "Заряд от ДВС";
+                accent = REGEN;
+                goal[CHARGE] = goal[GAS] = 1;
+                break;
+            case ENGINE_DRIVE:
+                title = "Тяга ДВС";
+                accent = ICE;
+                goal[ENGINE] = goal[GAS] = 1;
+                break;
+            default:
+                title = "Стоянка";
+                accent = MUTED;
+        }
+        setContentDescription((demo ? "Демо. " : "") + title + ". Заряд " + percent
+                + ". Скорость " + numbers[0] + " км/ч. " + numbers[1] + " об/мин. "
+                + numbers[2] + " кВт. " + numbers[3] + " В. " + numbers[4] + " А. " + numbers[5] + " °C");
         invalidate();
     }
 
-    @Override
-    protected void onSizeChanged(int w, int h, int oldw, int oldh) {
-        super.onSizeChanged(w, h, oldw, oldh);
-
-        // Blue OEM Car Body Silhouette
-        carBody.set(w * 0.04f, h * 0.14f, w * 0.96f, h * 0.86f);
-
-        // 4 Wheels in unified 3D perspective
-        float wheelW = w * 0.12f;
-        float wheelH = h * 0.21f;
-        frontAxleX = w * 0.27f;
-        rearAxleX = w * 0.77f;
-
-        wheelFL.set(frontAxleX - wheelW / 2f, h * 0.03f, frontAxleX + wheelW / 2f, h * 0.03f + wheelH);
-        wheelFR.set(frontAxleX - wheelW / 2f, h * 0.97f - wheelH, frontAxleX + wheelW / 2f, h * 0.97f);
-        wheelRL.set(rearAxleX - wheelW / 2f, h * 0.03f, rearAxleX + wheelW / 2f, h * 0.03f + wheelH);
-        wheelRR.set(rearAxleX - wheelW / 2f, h * 0.97f - wheelH, rearAxleX + wheelW / 2f, h * 0.97f);
-
-        // 1. Engine (Far Left, in front of front axle)
-        boxEngine.set(w * 0.03f, h * 0.27f, w * 0.18f, h * 0.63f);
-
-        // 2. Electric Motor (Bottom Center)
-        boxMotor.set(w * 0.35f, h * 0.56f, w * 0.51f, h * 0.87f);
-
-        // 3. HV Battery (Top Right-Center)
-        boxBattery.set(w * 0.55f, h * 0.06f, w * 0.68f, h * 0.49f);
-
-        buildOemPaths(h);
+    public void waiting(boolean connected) {
+        valid = demo = false;
+        online = connected;
+        title = connected ? "Ожидание данных" : "Нет данных";
+        setContentDescription(title);
+        accent = MUTED;
+        percent = "—";
+        java.util.Arrays.fill(numbers, "—");
+        java.util.Arrays.fill(goal, 0);
+        java.util.Arrays.fill(level, 0);
+        targetSpeed = roadSpeed = targetSoc = soc = 0;
+        invalidate();
     }
 
-    private void buildOemPaths(int h) {
-        float engOutX = boxEngine.right - 4f;
-        float orangeY = h * 0.40f;   // Upper parallel highway (Engine)
-        float yellowY = h * 0.49f;   // Lower parallel highway (Electric Motor)
+    static float uiScale(int w, int h) { return Math.min(w / 1200f, h / 622f); }
 
-        float flBottom = wheelFL.bottom - 6f;
-        float frTop = wheelFR.top + 6f;
-        float rlBottom = wheelRL.bottom - 6f;
-        float rrTop = wheelRR.top + 6f;
-
-        float frontOrangeX = frontAxleX - 10f;
-        float frontYellowX = frontAxleX + 10f;
-        float rearOrangeX = rearAxleX + 10f;
-        float rearYellowX = rearAxleX - 10f;
-
-        // --- ORANGE ENGINE HIGHWAYS ---
-        pathEngToFrontSplitTop.reset();
-        pathEngToFrontSplitTop.moveTo(engOutX, orangeY);
-        pathEngToFrontSplitTop.lineTo(frontOrangeX, orangeY);
-        pathEngToFrontSplitTop.lineTo(frontOrangeX, flBottom);
-
-        pathEngToFrontSplitBot.reset();
-        pathEngToFrontSplitBot.moveTo(engOutX, orangeY);
-        pathEngToFrontSplitBot.lineTo(frontOrangeX, orangeY);
-        pathEngToFrontSplitBot.lineTo(frontOrangeX, frTop);
-
-        pathEngToMotor.reset();
-        pathEngToMotor.moveTo(engOutX, orangeY + 14f);
-        pathEngToMotor.lineTo(boxMotor.left - 10f, orangeY + 14f);
-        pathEngToMotor.lineTo(boxMotor.left - 10f, boxMotor.centerY());
-        pathEngToMotor.lineTo(boxMotor.left + 4f, boxMotor.centerY());
-
-        pathEngToRearSplitTop.reset();
-        pathEngToRearSplitTop.moveTo(engOutX, orangeY);
-        pathEngToRearSplitTop.lineTo(rearOrangeX, orangeY);
-        pathEngToRearSplitTop.lineTo(rearOrangeX, rlBottom);
-
-        pathEngToRearSplitBot.reset();
-        pathEngToRearSplitBot.moveTo(engOutX, orangeY);
-        pathEngToRearSplitBot.lineTo(rearOrangeX, orangeY);
-        pathEngToRearSplitBot.lineTo(rearOrangeX, rrTop);
-
-        // --- YELLOW/GREEN ELECTRIC HIGHWAYS ---
-        float battLeft = boxBattery.left + 6f;
-        float battBotY = boxBattery.bottom - 14f;
-        float motTopY = boxMotor.top + 6f;
-        float motInX = boxMotor.centerX() + 18f;
-        float motOutX = boxMotor.centerX() - 18f;
-
-        pathBattToMotor.reset();
-        pathBattToMotor.moveTo(battLeft, battBotY);
-        pathBattToMotor.lineTo(motInX, battBotY);
-        pathBattToMotor.lineTo(motInX, motTopY);
-
-        pathMotorToFrontTop.reset();
-        pathMotorToFrontTop.moveTo(motOutX, motTopY);
-        pathMotorToFrontTop.lineTo(motOutX, yellowY);
-        pathMotorToFrontTop.lineTo(frontYellowX, yellowY);
-        pathMotorToFrontTop.lineTo(frontYellowX, flBottom);
-
-        pathMotorToFrontBot.reset();
-        pathMotorToFrontBot.moveTo(motOutX, motTopY);
-        pathMotorToFrontBot.lineTo(motOutX, yellowY);
-        pathMotorToFrontBot.lineTo(frontYellowX, yellowY);
-        pathMotorToFrontBot.lineTo(frontYellowX, frTop);
-
-        pathMotorToRearTop.reset();
-        pathMotorToRearTop.moveTo(motOutX, motTopY);
-        pathMotorToRearTop.lineTo(motOutX, yellowY);
-        pathMotorToRearTop.lineTo(rearYellowX, yellowY);
-        pathMotorToRearTop.lineTo(rearYellowX, rlBottom);
-
-        pathMotorToRearBot.reset();
-        pathMotorToRearBot.moveTo(motOutX, motTopY);
-        pathMotorToRearBot.lineTo(motOutX, yellowY);
-        pathMotorToRearBot.lineTo(rearYellowX, yellowY);
-        pathMotorToRearBot.lineTo(rearYellowX, rrTop);
+    @Override protected void onSizeChanged(int w, int h, int oldW, int oldH) {
+        super.onSizeChanged(w, h, oldW, oldH);
+        if (w <= 0 || h <= 0) return;
+        scale = uiScale(w,h);
+        centerX = w * .5f;
+        centerY = h * .5f - 14 * scale;
+        bodyScale = Math.min(w / 1140f, (h - 216 * scale) / 432f);
+        // Keep the static texture within a modest memory budget, including on tablets.
+        float ratio = Math.min(1, 1600f / w);
+        plate = Bitmap.createBitmap(Math.round(w * ratio), Math.round(h * ratio), Bitmap.Config.ARGB_8888);
+        Canvas c = new Canvas(plate);
+        c.scale(plate.getWidth() / (float) w, plate.getHeight() / (float) h);
+        c.drawColor(NIGHT);
+        c.save();
+        bodyTransform(c);
+        chassis(c);
+        c.restore();
+        c.save();
+        c.translate(centerX - 600 * scale, 0);
+        c.scale(scale, scale);
+        furniture(c, h / scale);
+        c.restore();
+        previousTime = 0;
     }
 
-    @Override
-    protected void onDraw(Canvas canvas) {
-        super.onDraw(canvas);
-
-        long now = System.currentTimeMillis();
-        float dt = (lastFrameTime == 0L) ? 0.016f : Math.min((now - lastFrameTime) / 1000f, 0.05f);
-        lastFrameTime = now;
-        timeSec += dt;
-
-        float flowSpeed = 0.75f;
-        if (hybridState.mode == HybridState.Mode.HYBRID_ASSIST) flowSpeed = 1.25f;
-        else if (hybridState.mode == HybridState.Mode.REGENERATION) flowSpeed = 1.05f;
-        else if (hybridState.mode == HybridState.Mode.STOPPED) flowSpeed = 0.25f;
-
-        animPhase = (animPhase + dt * flowSpeed) % 1.0f;
-
-        boolean moving = (hybridState.speed > 0 || (hybridState.isDemoMode &&
-                hybridState.mode != HybridState.Mode.STOPPED &&
-                hybridState.mode != HybridState.Mode.CHARGING_IDLE));
-
-        if (moving) {
-            float spd = hybridState.speed > 0 ? hybridState.speed : 45f;
-            float wheelRate = (hybridState.mode == HybridState.Mode.HYBRID_ASSIST) ? 380f : (spd * 5.5f);
-            wheelAngle = (wheelAngle + dt * wheelRate) % 360f;
-        }
-
-        boolean engActive = (hybridState.mode == HybridState.Mode.ENGINE_DRIVE ||
-                hybridState.mode == HybridState.Mode.HYBRID_ASSIST ||
-                hybridState.mode == HybridState.Mode.CHARGING_IDLE);
-        if (engActive) {
-            float rpmRate = hybridState.rpm > 0 ? (hybridState.rpm * 0.28f) : 420f;
-            pulleyAngle = (pulleyAngle + dt * rpmRate) % 360f;
-        }
-
-        boolean motActive = (hybridState.mode != HybridState.Mode.STOPPED);
-        if (motActive) {
-            float mRate = (hybridState.mode == HybridState.Mode.REGENERATION) ? -320f : 360f;
-            motorAngle = (motorAngle + dt * mRate) % 360f;
-        }
-
-        // 1. Blue OEM Car Chassis
-        drawOemCarBody(canvas);
-
-        // 2. Parallel Segmented OEM Energy Highways
-        drawAllOemHighways(canvas);
-
-        // 3. Draw 4 Spinning 3D-Perspective Alloy Wheels
-        int wheelGlow = moving ? getActiveFlowColor() : 0;
-        drawWheel3D(canvas, wheelFL, moving, wheelGlow);
-        drawWheel3D(canvas, wheelFR, moving, wheelGlow);
-        drawWheel3D(canvas, wheelRL, moving, wheelGlow);
-        drawWheel3D(canvas, wheelRR, moving, wheelGlow);
-
-        // 4. Draw Vibrating & Spinning 3D Engine (Far Left)
-        drawEngine3D(canvas, engActive);
-
-        // 5. Draw Spinning 3D Electric Motor (Bottom Center)
-        drawMotor3D(canvas, motActive);
-
-        // 6. Draw Alive Working 3D HV Battery (Top Right-Center)
-        drawBattery3D(canvas);
-
-        postInvalidateOnAnimation();
+    private void bodyTransform(Canvas c) {
+        c.translate(centerX - 600 * bodyScale, centerY - 216 * bodyScale);
+        c.scale(bodyScale, bodyScale);
     }
 
-    private int getActiveFlowColor() {
-        if (hybridState.mode == HybridState.Mode.REGENERATION) return COLOR_GREEN_REGEN;
-        if (hybridState.mode == HybridState.Mode.ENGINE_DRIVE || hybridState.mode == HybridState.Mode.HYBRID_ASSIST) return COLOR_ORANGE_ICE;
-        return COLOR_YELLOW_EV;
+    private final RectF screen = new RectF();
+
+    @Override protected void onDraw(Canvas c) {
+        super.onDraw(c);
+        if (plate == null) return;
+        long now = getDrawingTime();
+        float dt = previousTime == 0 ? 1f/60 : Math.min(.064f, Math.max(0, (now - previousTime) * .001f));
+        previousTime = now;
+        boolean moving = tick(dt);
+        screen.set(0, 0, getWidth(), getHeight());
+        c.drawBitmap(plate, null, screen, image);
+        c.save();
+        bodyTransform(c);
+        liveChassis(c);
+        c.restore();
+        c.save();
+        c.translate(centerX - 600 * scale, 0);
+        c.scale(scale, scale);
+        readouts(c, getHeight() / scale);
+        c.restore();
+        if (moving) postInvalidateOnAnimation();
+        else previousTime = 0;
     }
 
-    private void drawWheel3D(Canvas canvas, RectF rect, boolean moving, int glowColor) {
-        // Floor shadow under tire
-        RectF sh = new RectF(rect.left + 4f, rect.top + 6f, rect.right + 4f, rect.bottom + 8f);
-        canvas.drawRoundRect(sh, 18f, 18f, shadowPaint);
-
-        if (glowColor != 0) {
-            glowPaint.setStyle(Paint.Style.STROKE);
-            glowPaint.setStrokeWidth(6f);
-            glowPaint.setColor(glowColor);
-            glowPaint.setAlpha(90);
-            canvas.drawRoundRect(rect, 18f, 18f, glowPaint);
-        }
-
-        // 3D Tire cylindrical body (dark rubber gradient)
-        paint.setStyle(Paint.Style.FILL);
-        paint.setShader(new LinearGradient(rect.left, rect.top, rect.left, rect.bottom,
-                Color.parseColor("#384252"), Color.parseColor("#0B0E14"), Shader.TileMode.CLAMP));
-        canvas.drawRoundRect(rect, 18f, 18f, paint);
-        paint.setShader(null);
-
-        // Moving horizontal tire treads across top/bottom rubber edge
-        paint.setStyle(Paint.Style.STROKE);
-        paint.setStrokeWidth(2.2f);
-        paint.setColor(Color.parseColor("#546278"));
-        float treadOffset = moving ? (wheelAngle / 360f) * 18f : 0f;
-        for (float tx = rect.left + 10f + (treadOffset % 14f); tx < rect.right - 10f; tx += 14f) {
-            canvas.drawLine(tx, rect.top + 2f, tx + 3f, rect.top + 8f, paint);
-            canvas.drawLine(tx, rect.bottom - 8f, tx + 3f, rect.bottom - 2f, paint);
-        }
-
-        // 3D Foreshortened Alloy Rim (Elliptical 3D Perspective!)
-        float cx = rect.centerX();
-        float cy = rect.centerY();
-        float rimR = Math.min(rect.width(), rect.height()) * 0.42f;
-
-        canvas.save();
-        canvas.translate(cx, cy);
-        canvas.scale(1.0f, 0.72f); // 3D perspective tilt matching Toyota OEM view!
-
-        // Inner dark brake disc
-        paint.setStyle(Paint.Style.FILL);
-        paint.setColor(Color.parseColor("#1D2430"));
-        canvas.drawCircle(0, 0, rimR, paint);
-
-        // Brake caliper accent
-        paint.setColor(Color.parseColor("#B83B2E"));
-        canvas.drawArc(new RectF(-rimR * 0.72f, -rimR * 0.72f, rimR * 0.72f, rimR * 0.72f),
-                -30f, 55f, true, paint);
-
-        // Metallic outer rim lip
-        paint.setStyle(Paint.Style.STROKE);
-        paint.setStrokeWidth(4.5f);
-        paint.setShader(new LinearGradient(-rimR, -rimR, rimR, rimR,
-                Color.parseColor("#F0F4FA"), Color.parseColor("#6A7B94"), Shader.TileMode.CLAMP));
-        canvas.drawCircle(0, 0, rimR, paint);
-        paint.setShader(null);
-
-        // Spinning 5-Spoke Alloy Rim!
-        canvas.rotate(wheelAngle);
-        paint.setStyle(Paint.Style.FILL);
-        paint.setShader(new LinearGradient(-rimR, -rimR, rimR, rimR,
-                Color.parseColor("#E3EAF5"), Color.parseColor("#7A8CA8"), Shader.TileMode.CLAMP));
-
-        for (int i = 0; i < 5; i++) {
-            Path spoke = new Path();
-            spoke.moveTo(-rimR * 0.14f, 0);
-            spoke.lineTo(-rimR * 0.19f, -rimR * 0.92f);
-            spoke.lineTo(rimR * 0.19f, -rimR * 0.92f);
-            spoke.lineTo(rimR * 0.14f, 0);
-            spoke.close();
-            canvas.drawPath(spoke, paint);
-            canvas.rotate(72f);
-        }
-        paint.setShader(null);
-
-        // Center hubcap
-        paint.setColor(Color.parseColor("#C7D4E8"));
-        canvas.drawCircle(0, 0, rimR * 0.28f, paint);
-        paint.setColor(Color.parseColor("#2A3547"));
-        canvas.drawCircle(0, 0, rimR * 0.13f, paint);
-
-        canvas.restore();
+    private static float smooth(float a, float b, float t) {
+        return Math.abs(a-b) < .003f ? b : a + (b-a) * t;
     }
 
-    private void drawEngine3D(Canvas canvas, boolean active) {
-        // Engine hum/vibration when running!
-        float shakeX = active ? (float) Math.sin(timeSec * 58f) * 1.4f : 0f;
-        float shakeY = active ? (float) Math.cos(timeSec * 65f) * 1.2f : 0f;
-
-        canvas.save();
-        canvas.translate(shakeX, shakeY);
-
-        RectF r = boxEngine;
-        float w = r.width();
-        float h = r.height();
-
-        // Floor shadow
-        canvas.drawRoundRect(new RectF(r.left + 6f, r.top + 8f, r.right + 4f, r.bottom + 8f), 14f, 14f, shadowPaint);
-
-        // Warm amber glow when running
-        if (active) {
-            float pulse = 0.7f + 0.3f * (float) Math.sin(timeSec * 8f);
-            glowPaint.setStyle(Paint.Style.FILL);
-            glowPaint.setShader(new RadialGradient(r.centerX(), r.centerY(), Math.max(w, h) * 0.7f,
-                    Color.argb((int) (95 * pulse), 255, 109, 31), Color.TRANSPARENT, Shader.TileMode.CLAMP));
-            canvas.drawCircle(r.centerX(), r.centerY(), Math.max(w, h) * 0.7f, glowPaint);
-            glowPaint.setShader(null);
+    private boolean tick(float dt) {
+        float ease = 1 - (float)Math.exp(-dt * 9);
+        roadSpeed = smooth(roadSpeed, targetSpeed, ease);
+        soc = smooth(soc, targetSoc, ease);
+        boolean active = roadSpeed > 0 || soc != targetSoc;
+        for (int i=0; i<level.length; i++) {
+            level[i] = smooth(level[i], goal[i], ease);
+            active |= level[i] > 0 || goal[i] > 0;
         }
-
-        // Main 3D Metallic Engine Block
-        RectF block = new RectF(r.left + w * 0.08f, r.top + h * 0.08f, r.right - w * 0.08f, r.bottom - h * 0.14f);
-        paint.setStyle(Paint.Style.FILL);
-        paint.setShader(new LinearGradient(block.left, block.top, block.right, block.bottom,
-                Color.parseColor("#E8EFFA"), Color.parseColor("#54667D"), Shader.TileMode.CLAMP));
-        canvas.drawRoundRect(block, 12f, 12f, paint);
-        paint.setShader(null);
-
-        // Top Valve Cover (3D beveled)
-        RectF valve = new RectF(block.left + block.width() * 0.08f, block.top + block.height() * 0.08f,
-                block.right - block.width() * 0.08f, block.top + block.height() * 0.45f);
-        paint.setShader(new LinearGradient(valve.left, valve.top, valve.left, valve.bottom,
-                Color.parseColor("#FFFFFF"), Color.parseColor("#8A9CB5"), Shader.TileMode.CLAMP));
-        canvas.drawRoundRect(valve, 8f, 8f, paint);
-        paint.setShader(null);
-
-        // Intake Manifold Pipes (4 cylinders)
-        paint.setStyle(Paint.Style.STROKE);
-        paint.setStrokeWidth(4.5f);
-        paint.setColor(Color.parseColor("#3B4B61"));
-        for (int i = 0; i < 4; i++) {
-            float px = valve.left + valve.width() * (0.18f + i * 0.21f);
-            canvas.drawLine(px, valve.bottom + 2f, px, block.bottom - 8f, paint);
-        }
-
-        // Two Spinning Pulleys + Animated Belt!
-        float p1x = block.left + block.width() * 0.30f;
-        float p1y = block.bottom - 4f;
-        float p1r = block.width() * 0.17f;
-
-        float p2x = block.left + block.width() * 0.72f;
-        float p2y = block.bottom - 8f;
-        float p2r = block.width() * 0.13f;
-
-        // Animated Serpentine Belt
-        paint.setStyle(Paint.Style.STROKE);
-        paint.setStrokeWidth(3.5f);
-        paint.setColor(Color.parseColor("#1D2430"));
-        canvas.drawLine(p1x, p1y - p1r, p2x, p2y - p2r, paint);
-        canvas.drawLine(p1x, p1y + p1r, p2x, p2y + p2r, paint);
-
-        drawSpinningPulley(canvas, p1x, p1y, p1r, active ? COLOR_ORANGE_ICE : Color.parseColor("#7D8FA8"));
-        drawSpinningPulley(canvas, p2x, p2y, p2r, active ? COLOR_ORANGE_ICE : Color.parseColor("#7D8FA8"));
-
-        // Border highlight
-        paint.setStyle(Paint.Style.STROKE);
-        paint.setStrokeWidth(2.2f);
-        paint.setColor(active ? COLOR_ORANGE_ICE : Color.parseColor("#4E627D"));
-        canvas.drawRoundRect(block, 12f, 12f, paint);
-
-        canvas.restore();
-
-        // Label below engine
-        textPaint.setTextSize(h * 0.14f);
-        textPaint.setColor(active ? COLOR_ORANGE_ICE : Color.WHITE);
-        String engLabel = active && hybridState.rpm > 0 ? "ДВС " + hybridState.rpm : "ДВС";
-        canvas.drawText(engLabel, r.centerX(), r.bottom + h * 0.10f, textPaint);
+        // Sixteen repetitions per wrap. Rate is independent of panel refresh rate.
+        phase = (phase + dt * (80 + Math.min(180, watts * 7 + rpm * .018f))) % 768;
+        tread = (tread + dt * Math.min(84, roadSpeed * 1.35f)) % 12;
+        rotor = (rotor + dt * Math.min(350, rpm * .14f)) % 360;
+        return active;
     }
 
-    private void drawSpinningPulley(Canvas canvas, float cx, float cy, float r, int rimColor) {
-        paint.setStyle(Paint.Style.FILL);
-        paint.setColor(Color.parseColor("#2B3647"));
-        canvas.drawCircle(cx, cy, r, paint);
-
-        paint.setStyle(Paint.Style.STROKE);
-        paint.setStrokeWidth(2.2f);
-        paint.setColor(rimColor);
-        canvas.drawCircle(cx, cy, r, paint);
-
-        canvas.save();
-        canvas.translate(cx, cy);
-        canvas.rotate(pulleyAngle);
-        paint.setColor(Color.parseColor("#D4DFED"));
-        paint.setStrokeWidth(2f);
-        for (int i = 0; i < 3; i++) {
-            canvas.drawLine(0, 0, r * 0.85f, 0, paint);
-            canvas.rotate(120f);
-        }
-        canvas.restore();
+    private void ink(int color, float weight) {
+        p.setColor(color);
+        p.setStyle(weight > 0 ? Paint.Style.STROKE : Paint.Style.FILL);
+        if (weight > 0) p.setStrokeWidth(weight);
     }
 
-    private void drawMotor3D(Canvas canvas, boolean active) {
-        RectF r = boxMotor;
-        float w = r.width();
-        float h = r.height();
-
-        int accent = (hybridState.mode == HybridState.Mode.REGENERATION) ? COLOR_GREEN_REGEN :
-                (active ? COLOR_YELLOW_EV : Color.parseColor("#4D6380"));
-
-        // Floor shadow
-        canvas.drawRoundRect(new RectF(r.left + 8f, r.top + 8f, r.right + 4f, r.bottom - 2f), 14f, 14f, shadowPaint);
-
-        if (active) {
-            float pulse = 0.65f + 0.35f * (float) Math.sin(timeSec * 7f);
-            glowPaint.setStyle(Paint.Style.FILL);
-            glowPaint.setShader(new RadialGradient(r.centerX(), r.centerY(), Math.max(w, h) * 0.65f,
-                    Color.argb((int) (85 * pulse), Color.red(accent), Color.green(accent), Color.blue(accent)),
-                    Color.TRANSPARENT, Shader.TileMode.CLAMP));
-            canvas.drawCircle(r.centerX(), r.centerY(), Math.max(w, h) * 0.65f, glowPaint);
-            glowPaint.setShader(null);
-        }
-
-        // Ribbed Metallic Cylinder Body
-        RectF body = new RectF(r.left + w * 0.08f, r.top + h * 0.14f, r.right - w * 0.08f, r.bottom - h * 0.14f);
-        paint.setStyle(Paint.Style.FILL);
-        paint.setShader(new LinearGradient(body.left, body.top, body.left, body.bottom,
-                Color.parseColor("#E3ECF7"), Color.parseColor("#4A5C75"), Shader.TileMode.CLAMP));
-        canvas.drawRoundRect(body, 14f, 14f, paint);
-        paint.setShader(null);
-
-        // Vertical cooling fins
-        paint.setStyle(Paint.Style.STROKE);
-        paint.setStrokeWidth(1.8f);
-        paint.setColor(Color.parseColor("#2F3E52"));
-        for (int i = 1; i <= 5; i++) {
-            float fx = body.left + body.width() * (0.28f + i * 0.11f);
-            canvas.drawLine(fx, body.top + 3f, fx, body.bottom - 3f, paint);
-        }
-
-        // Front Rotor End-Bell (Spinning Copper/Neon Commutator!)
-        float rx = body.left + body.height() * 0.45f;
-        float ry = body.centerY();
-        float rr = body.height() * 0.38f;
-
-        paint.setStyle(Paint.Style.FILL);
-        paint.setColor(Color.parseColor("#182233"));
-        canvas.drawCircle(rx, ry, rr, paint);
-
-        paint.setStyle(Paint.Style.STROKE);
-        paint.setStrokeWidth(2.5f);
-        paint.setColor(accent);
-        canvas.drawCircle(rx, ry, rr, paint);
-
-        // Spinning Rotor Blades inside Motor!
-        canvas.save();
-        canvas.translate(rx, ry);
-        canvas.rotate(motorAngle);
-        paint.setStrokeWidth(2.2f);
-        paint.setColor(active ? accent : Color.parseColor("#5B708C"));
-        for (int i = 0; i < 4; i++) {
-            canvas.drawLine(0, 0, rr * 0.80f, 0, paint);
-            canvas.rotate(90f);
-        }
-        canvas.restore();
-
-        // Outer highlight stroke
-        paint.setStrokeWidth(2.2f);
-        paint.setColor(accent);
-        canvas.drawRoundRect(body, 14f, 14f, paint);
-
-        // Label
-        textPaint.setTextSize(h * 0.13f);
-        textPaint.setColor(active ? accent : Color.WHITE);
-        canvas.drawText("Электромотор", r.centerX(), r.bottom + h * 0.08f, textPaint);
+    private void line(Canvas c, float x, float y, float u, float v, int color, float width) {
+        ink(color,width);
+        c.drawLine(x,y,u,v,p);
     }
 
-    private void drawBattery3D(Canvas canvas) {
-        RectF r = boxBattery;
-        boolean charging = (hybridState.current < -0.5);
-        boolean discharging = (hybridState.current > 0.5);
-        int border = charging ? COLOR_GREEN_REGEN : COLOR_CYAN_BATT;
+    private void box(Canvas c,float x,float y,float w,float h,float r,int color,float weight) {
+        ink(color,weight);
+        c.drawRoundRect(x,y,x+w,y+h,r,r,p);
+    }
 
-        // Floor shadow
-        canvas.drawRoundRect(new RectF(r.left + 8f, r.top + 10f, r.right + 8f, r.bottom + 6f), 10f, 10f, shadowPaint);
+    private void dot(Canvas c, float x,float y,float r,int color,float weight) {
+        ink(color,weight);
+        c.drawCircle(x,y,r,p);
+    }
 
-        // Outer glowing aura
-        float pulse = 0.6f + 0.4f * (float) Math.sin(timeSec * 5f);
-        glowPaint.setStyle(Paint.Style.FILL);
-        glowPaint.setShader(new RadialGradient(r.centerX(), r.centerY(), Math.max(r.width(), r.height()) * 0.7f,
-                Color.argb((int) (75 * pulse), Color.red(border), Color.green(border), Color.blue(border)),
-                Color.TRANSPARENT, Shader.TileMode.CLAMP));
-        canvas.drawCircle(r.centerX(), r.centerY(), Math.max(r.width(), r.height()) * 0.7f, glowPaint);
-        glowPaint.setShader(null);
+    private void text(Canvas c,String s,float x,float y,float size,int color,Typeface font) {
+        if (s == null) return;
+        ink(color,0);
+        p.setTextSize(size);
+        p.setTypeface(font);
+        c.drawText(s,x,y,p);
+    }
 
-        // Top Silver Terminals & Cooling Cap
-        paint.setStyle(Paint.Style.FILL);
-        paint.setShader(new LinearGradient(r.left, r.top - 8f, r.right, r.top + 12f,
-                Color.parseColor("#E3ECF7"), Color.parseColor("#6A7D96"), Shader.TileMode.CLAMP));
-        float capW = r.width() * 0.24f;
-        canvas.drawRoundRect(new RectF(r.left + r.width() * 0.16f, r.top - 7f, r.left + r.width() * 0.16f + capW, r.top + 4f), 3f, 3f, paint);
-        canvas.drawRoundRect(new RectF(r.right - r.width() * 0.16f - capW, r.top - 7f, r.right - r.width() * 0.16f, r.top + 4f), 3f, 3f, paint);
-        paint.setShader(null);
+    private void path(Canvas c,Path route,int color,float width) {
+        ink(color,width);
+        c.drawPath(route,p);
+    }
 
-        // Main 3D Battery Body
-        paint.setShader(new LinearGradient(r.left, r.top, r.right, r.bottom,
-                Color.parseColor("#233A5E"), Color.parseColor("#0C182B"), Shader.TileMode.CLAMP));
-        canvas.drawRoundRect(r, 10f, 10f, paint);
-        paint.setShader(null);
+    // Only the cached plate allocates shaders or builds decorative paths.
+    private void metal(Canvas c,float x,float y,float w,float h,float r,int... colors) {
+        p.setShader(new LinearGradient(x,y,x,y+h,colors,null,Shader.TileMode.CLAMP));
+        box(c,x,y,w,h,r,WHITE,0);
+        p.setShader(null);
+    }
 
-        paint.setStyle(Paint.Style.STROKE);
-        paint.setStrokeWidth(2.6f);
-        paint.setColor(border);
-        canvas.drawRoundRect(r, 10f, 10f, paint);
+    private void glow(Canvas c,float x,float y,float r,int color) {
+        p.setShader(new RadialGradient(x,y,r,color,color & 0xFFFFFF,Shader.TileMode.CLAMP));
+        dot(c,x,y,r,WHITE,0);
+        p.setShader(null);
+    }
 
-        // Animated Live Energy Cells inside Battery (8 bars)
-        int totalBars = 8;
-        int filledBars = Math.max(1, Math.round((float) (hybridState.soc / 100.0) * totalBars));
+    private void poly(Canvas c,int color,float width,float... points) {
+        shape.reset();
+        shape.moveTo(points[0],points[1]);
+        for (int i=2;i<points.length;i+=2) shape.lineTo(points[i],points[i+1]);
+        if (width==0) shape.close();
+        path(c,shape,color,width);
+    }
 
-        float pad = r.width() * 0.12f;
-        float topArea = r.top + r.height() * 0.22f;
-        float botArea = r.bottom - r.height() * 0.08f;
-        float gap = 3.5f;
-        float barH = (botArea - topArea - (totalBars - 1) * gap) / totalBars;
+    private static int fade(int color,float intensity) {
+        return (color & 0xffffff) | (Math.round(255 * Math.max(0,Math.min(1,intensity))) << 24);
+    }
 
-        paint.setStyle(Paint.Style.FILL);
-        for (int i = 0; i < totalBars; i++) {
-            int idxFromBot = totalBars - 1 - i;
-            float by = topArea + i * (barH + gap);
-            RectF br = new RectF(r.left + pad, by, r.right - pad, by + barH);
+    private void furniture(Canvas c,float h) {
+        for (int i=0; i<3; i++) {
+            float x = 33 + i*15;
+            poly(c, i==0 ? 0xFFB4FFE9 : i==1 ? 0xFF48E7CE : 0xFF239CAD,0,
+                    x,62,x+15,28,x+26,28,x+11,62);
+        }
+        text(c,"VELLFIRE",176,49,32,WHITE,LOGO);
+        text(c,"H Y B R I D",156,69,15,0xFF6CDACD,MEDIUM);
+        line(c,-600,94,1800,94,0xFF223543,1);
+        line(c,-600,h-122,1800,h-122,0xFF2C4150,1.4f);
+        for (int i=0; i<6; i++) {
+            float x = 109+i*196;
+            if (i!=0) line(c,x-98,h-97,x-98,h-26,0xFF273945,1.3f);
+            text(c,LABELS[i],x,h-81,19,MUTED,MEDIUM);
+        }
+    }
 
-            if (idxFromBot < filledBars) {
-                int cellColor = (idxFromBot < 2) ? Color.parseColor("#FF5252") :
-                        (charging ? COLOR_GREEN_REGEN : COLOR_CYAN_BATT);
-                paint.setColor(cellColor);
+    private void readouts(Canvas c,float h) {
+        p.setTextSize(32);
+        p.setTypeface(BOLD);
+        float start = 571 - p.measureText(title)*.5f;
+        dot(c,start-23,47,12,fade(accent,.13f),0);
+        dot(c,start-23,47,5.5f,accent,0);
+        text(c,title,571,58,32,WHITE,BOLD);
+        int color = demo ? 0xFF75F0DA : MUTED;
+        box(c,867,19,142,56,17,demo ? 0xFF10302F : 0xFF101D27,0);
+        box(c,867,19,142,56,17,demo ? 0xFF266259 : 0xFF253743,1.4f);
+        text(c,"Демо",924,55,23,color,MEDIUM);
+        line(c,977,40,984,47,color,2.7f);
+        line(c,984,47,977,54,color,2.7f);
+        color = online ? REGEN : WHITE;
+        box(c,1023,19,143,56,17,0xFF101D27,0);
+        box(c,1023,19,143,56,17,online ? 0xFF266259 : 0xFF2A4151,1.4f);
+        line(c,1058,33,1058,61,color,2.4f);
+        line(c,1058,33,1067,41,color,2.4f);
+        line(c,1067,41,1050,54,color,2.4f);
+        line(c,1050,40,1067,53,color,2.4f);
+        line(c,1067,53,1058,61,color,2.4f);
+        text(c,"OBD",1112,55,23,color,BOLD);
+        for (int i=0; i<6; i++) {
+            if (numbers[i]==null) continue;
+            float x = 109+i*196;
+            p.setTypeface(MEDIUM);
+            p.setTextSize(18);
+            float unit = p.measureText(UNITS[i]);
+            p.setTypeface(BOLD);
+            p.setTextSize(38);
+            float size = 38 * Math.min(1, (165-unit)/Math.max(1,p.measureText(numbers[i])));
+            p.setTextSize(size);
+            float value = p.measureText(numbers[i]);
+            int fg = !valid ? MUTED : i==2 && (goal[RETURN]>0 || goal[CHARGE]>0) ? REGEN : WHITE;
+            text(c,numbers[i],x-(unit+8)/2,h-32,size,fg,BOLD);
+            text(c,UNITS[i],x+(value+8)/2,h-33,18,MUTED,MEDIUM);
+        }
+    }
 
-                // Moving energy wave (upwards on charge, downwards on discharge!)
-                if (charging) {
-                    float w = (float) Math.sin((animPhase * Math.PI * 2) - idxFromBot * 0.8);
-                    paint.setAlpha((int) (170 + 85 * w));
-                } else if (discharging) {
-                    float w = (float) Math.sin((animPhase * Math.PI * 2) + idxFromBot * 0.8);
-                    paint.setAlpha((int) (180 + 75 * w));
-                }
-            } else {
-                paint.setColor(Color.parseColor("#14243D"));
-                paint.setAlpha(255);
+    private void chassis(Canvas c) {
+        c.save();
+        c.scale(1,.52f);
+        glow(c,600,415,744,0xFF163847);
+        c.restore();
+        for (int x=0;x<=1200;x+=32) for (int y=8;y<432;y+=32) {
+            dot(c,x,y,1,0x324C8296,0);
+        }
+        // Mirror the two halves of the cutaway around the vehicle centreline.
+        for (int i=0;i<2;i++) {
+            c.save();
+            if (i==1) { c.translate(0,432); c.scale(1,-1); }
+            bodyHalf(c);
+            c.restore();
+        }
+        for (Track t : routes) {
+            path(c,t.path,0xFF04101A,20);
+            path(c,t.path,0xFF365362,13);
+            path(c,t.path,0xFF142E3B,9);
+        }
+        dot(c,288,216,24,0xFF081822,0);
+        dot(c,288,216,19,0xFF547180,2);
+        dot(c,288,216,14,0xFF263F4B,0);
+        dot(c,288,216,7,0xFFABC8D2,0);
+        engineCase(c);
+        motorCase(c);
+        batteryCase(c);
+    }
+
+    private void bodyHalf(Canvas c) {
+        shape.reset();
+        shape.moveTo(81,216);
+        shape.cubicTo(80,144,90,90,138,69);
+        shape.cubicTo(181,48,302,44,392,44);
+        shape.cubicTo(650,42,941,44,1059,55);
+        shape.cubicTo(1104,59,1117,74,1119,109);
+        shape.lineTo(1122,216);
+        p.setShader(new LinearGradient(0,44,0,216,new int[]{0xFF325A6C,0xFF193847,0xFF112936,0xFF0D202B},null,Shader.TileMode.CLAMP));
+        path(c,shape,WHITE,0);
+        p.setShader(null);
+        path(c,shape,0xFF608A9B,2);
+        shape.reset();
+        shape.moveTo(92,216);
+        shape.cubicTo(94,117,107,91,177,73);
+        shape.cubicTo(320,48,918,53,1060,65);
+        shape.cubicTo(1108,70,1105,85,1109,216);
+        path(c,shape,0xAA80B2C4,1.3f);
+        // Windscreen, belt line, rear quarter glass and two sliding door handles.
+        shape.reset();
+        shape.moveTo(327,216);
+        shape.quadTo(330,102,374,69);
+        shape.lineTo(498,90);
+        shape.quadTo(466,136,468,216);
+        path(c,shape,0x55122A35,0);
+        path(c,shape,0x534D879E,1.6f);
+        poly(c,0xFF0B1C28,0,484,61,795,61,842,83,552,83);
+        poly(c,0xFF254654,0,513,65,608,65,625,78,552,78);
+        poly(c,0xFF203E4D,0,626,65,789,65,815,78,644,78);
+        line(c,561,90,832,90,0x88396473,1.4f);
+        line(c,610,44,612,61,0xFF081721,2);
+        line(c,790,45,794,60,0xFF081721,2);
+        line(c,558,52,593,52,0xFF88A5B0,3);
+        line(c,637,52,671,52,0xFF88A5B0,3);
+        poly(c,0xFF182F3D,0,408,47,422,13,436,9,443,14,442,41,427,49);
+        poly(c,0xFF62909F,1.6f,409,44,422,13,436,9,442,15,438,37);
+        line(c,420,24,424,15,0xFFA8DEEE,2.4f);
+        shape.reset();
+        shape.moveTo(1040,216);
+        shape.quadTo(1040,110,1011,79);
+        shape.lineTo(1068,89);
+        shape.quadTo(1083,125,1085,216);
+        path(c,shape,0xFF0A1B27,0);
+        path(c,shape,0xFF37586A,1.5f);
+        // Lamp clusters and grille.
+        glow(c,122,110,74,0x6736BFFF);
+        poly(c,0xFF0C212C,0,95,148,104,108,131,82,191,67,170,104,139,112);
+        poly(c,0xFF6AC4E5,3,102,135,118,99,143,84,180,73);
+        poly(c,0xFFF2FEFF,4,109,124,122,102,144,90,166,83);
+        line(c,121,125,152,102,0xFFA7ECFF,2);
+        for (int j=0;j<5;j++) line(c,88+j*5,216,91+j*5,154+j*2,0x995B8696,2);
+        line(c,127,216,130,148,0xFF41616E,1.5f);
+        line(c,130,148,192,103,0xFF41616E,1.5f);
+        glow(c,1100,100,60,0x55FF5053);
+        poly(c,0xFF6E303D,0,1064,61,1103,72,1114,94,1116,152,1097,132,1083,88);
+        poly(c,0xFFFF6469,4,1070,67,1099,78,1108,96,1111,136);
+        line(c,1097,90,1101,121,0xFFFFABA1,2.2f);
+        // Axle hardware. The rear remains neutral without measured E-Four data.
+        for (int x=288; x<=942; x+=654) {
+            box(c,x-71,20,142,91,25,0xFF06131D,0);
+            box(c,x-73,18,146,96,26,0x883D6376,2);
+            box(c,x-14,84,28,47,5,0xFF465C67,0);
+            box(c,x-9,94,18,40,4,0xFF122834,0);
+            for (int k=0;k<4;k++) line(c,x-13,109+k*5,x+13,109+k*5,0xFF778D97,2);
+            metal(c,x-61,23,122,78,18,0xFF526472,0xFF273640,0xFF0B1119,0xFF354D5B,0xFF08121B);
+            box(c,x-61,23,122,78,18,0xFFA3B3C0,1.4f);
+            for(int k=0;k<3;k++) line(c,x-58,44+k*18,x+58,44+k*18,0xFF050C14,3);
+        }
+        line(c,942,130,942,216,0xFF071520,17);
+        line(c,942,130,942,216,0xFF486675,8);
+        line(c,942,130,942,216,0xFF172F3A,4);
+        box(c,927,194,30,22,4,0xFF35505D,0);
+        line(c,920,206,963,206,0xFF637985,3);
+    }
+
+    private void bolt(Canvas c,float x,float y) {
+        dot(c,x,y,3.8f,0xFF0A171F,0);
+        dot(c,x,y,2.4f,0xFFB2C0C9,0);
+        line(c,x-1,y,x+1,y,0xFF51616D,1);
+    }
+
+    private void engineCase(Canvas c) {
+        box(c,402,110,125,88,17,0x99000408,0);
+        metal(c,403,113,121,74,12,0xFFB3C6D0,0xFF425862,0xFF213442);
+        for (int j=0;j<4;j++) {
+            float x=422+22*j;
+            metal(c,x,102,14,31,5,0xFF51677A,0xFFD8E1E5,0xFF354957);
+            metal(c,x,171,14,20,5,0xFF2C4150,0xFF95A4B1,0xFF344858);
+        }
+        metal(c,411,114,104,65,9,0xFFE5F0F6,0xFF94A9B6,0xFF5D737F,0xFF425765);
+        box(c,415,119,96,55,7,0xFF23323D,0);
+        for (int i=0;i<4;i++) {
+            float x=425+14*i;
+            line(c,x,128,x,165,0xFF06131C,9);
+            line(c,x,128,x,162,0xFF748B96,6);
+            line(c,x-1,128,x-1,160,0xFFCBD9E4,2);
+        }
+        dot(c,494,147,13,0xFF536976,0);
+        dot(c,494,147,10,0xFF0C1922,0);
+        bolt(c,411,119); bolt(c,516,119); bolt(c,411,176); bolt(c,516,176);
+    }
+
+    private void motorCase(Canvas c) {
+        box(c,402,246,125,84,18,0x99000509,0);
+        metal(c,405,256,118,54,9,0xFFCBD9E3,0xFF455F70,0xFF172731);
+        metal(c,417,246,94,74,13,0xFF8296A0,0xFFEBF3F4,0xFF6A7E8C,0xFF293C4A,0xFF617988);
+        for (int x=422;x<=502;x+=8) {
+            line(c,x,252,x,314,0xAA1B3846,2);
+            line(c,x+2,252,x+2,313,0xAAEAF2F5,1.5f);
+        }
+        dot(c,464,283,41,0xFF0F212D,0);
+        dot(c,464,283,39,0xFF9FB5BF,3);
+        for(int i=0;i<16;i++) {
+            c.save();
+            c.rotate(22.5f*i,464,283);
+            line(c,464,251,464,260,0xFFBC684B,7);
+            line(c,463,251,463,259,0xFFFFCA91,2.2f);
+            c.restore();
+        }
+        dot(c,464,283,18,0xFF3B515F,0);
+        dot(c,464,283,13,0xFF0E202D,0);
+    }
+
+    private void batteryCase(Canvas c) {
+        box(c,682,155,192,131,17,0x9900060C,0);
+        metal(c,676,193,23,46,5,0xFFE3F0F8,0xFF697E8C,0xFF33434C);
+        metal(c,687,155,180,122,14,0xFFE1EFF6,0xFF8DA6B3,0xFF4A6371,0xFF263B49,0xFF78919F);
+        box(c,692,160,170,112,11,0xFF203745,0);
+        box(c,699,172,156,88,7,0xFF07161F,0);
+        for (int j=0;j<10;j++) {
+            int x = 704+15*j;
+            metal(c,x,177,11,78,2,0xFF415766,0xFF203542,0xFF2C4150);
+            line(c,x+1,166,x+9,166,0xFF8196A3,2);
+            line(c,x+1,266,x+9,266,0xFF607887,2);
+        }
+        bolt(c,696,165); bolt(c,857,165); bolt(c,696,267); bolt(c,857,267);
+    }
+
+    private void liveChassis(Canvas c) {
+        for(int x=288;x<=942;x+=654) for(int y=62;y<=370;y+=308) {
+            for(int j=0;j<9;j++) {
+                float u=x-42+j*12-tread;
+                line(c,u,y-31,u-6,y-21,0xBB050C13,3);
+                line(c,u-6,y-15,u-2,y-3,0x88111920,3);
+                line(c,u-2,y+3,u-6,y+15,0xAA050C13,3);
+                line(c,u-6,y+21,u,y+31,0xBB050C13,3);
             }
-            canvas.drawRoundRect(br, 3f, 3f, paint);
+            line(c,x-50,y-35,x+50,y-35,0xAA8C9DA8,1.3f);
         }
-        paint.setAlpha(255);
+        float ice = level[ENGINE], ev = level[DRIVE], regen = level[RETURN], charge = level[CHARGE];
+        beam(c,engine,ICE,ice,false,0);
+        beam(c,motor,EV,ev,false,cable.length);
+        beam(c,cable,EV,ev,false,0);
+        beam(c,generator,ICE,charge,false,0);
+        beam(c,refill,REGEN,charge,false,generator.length);
+        beam(c,motor,REGEN,regen,true,upper.length);
+        beam(c,cable,REGEN,regen,true,upper.length+motor.length);
 
-        // SOC % Header at top of Battery
-        textPaint.setTextSize(r.height() * 0.12f);
-        textPaint.setColor(Color.WHITE);
-        canvas.drawText(String.format("%.0f%%", hybridState.soc), r.centerX(), r.top + r.height() * 0.16f, textPaint);
+        float forward = Math.max(ice,ev);
+        int axle = mix(ice > ev ? ICE : EV,0xFFD8F4FF,Math.min(ice,ev));
+        beam(c,upper,axle,forward,false,motor.length+cable.length);
+        beam(c,lower,axle,forward,false,motor.length+cable.length);
+        beam(c,upper,REGEN,regen,true,0);
+        beam(c,lower,REGEN,regen,true,0);
+        float drive = Math.max(forward,regen);
+        int hub = mix(axle,REGEN,regen);
+        dot(c,288,216,25,fade(hub,drive*.14f),0);
+        dot(c,288,216,18,fade(hub,drive),3);
+        dot(c,288,216,8,fade(hub,drive),0);
+        line(c,257,100,319,100,fade(hub,drive),3);
+        line(c,257,332,319,332,fade(hub,drive),3);
 
-        // Label beside Battery
-        textPaint.setTextSize(r.height() * 0.11f);
-        textPaint.setColor(border);
-        canvas.drawText("ВВБ", r.left - r.width() * 0.28f, r.top + r.height() * 0.20f, textPaint);
+        float gas=level[GAS], electric=level[ELECTRIC];
+        int coil = mix(EV,REGEN,regen);
+        box(c,402,111,123,78,13,fade(ICE,gas*.18f),8);
+        box(c,402,111,123,78,13,fade(ICE,gas),2);
+        c.save();
+        c.rotate(rotor,494,147);
+        line(c,488,147,500,147,mix(MUTED,ICE,gas),3);
+        c.restore();
+        dot(c,464,283,41,fade(coil,electric*.16f),10);
+        dot(c,464,283,40,fade(coil,electric),2.6f);
+        c.save();
+        c.rotate(tread*10,464,283);
+        for(int i=0;i<3;i++) {
+            line(c,464,282,464,274,mix(MUTED,coil,electric),4);
+            c.rotate(120,464,283);
+        }
+        c.restore();
+        int cells = soc < 25 ? ICE : REGEN;
+        for(int i=0;i<10;i++) {
+            float amount = Math.min(1,soc*.1f-i);
+            if (amount<=0) break;
+            float x=704+15*i;
+            box(c,x,177,amount*11,78,2,fade(cells,.85f),0);
+            line(c,x,180,x,252,fade(WHITE,.52f*amount),1.6f);
+            box(c,x,222,amount*11,33,1,0x20001632,0);
+        }
+        float incoming = Math.max(regen,charge);
+        float pulse = .5f + .5f * (float)Math.sin(phase*Math.PI/96);
+        box(c,687,155,180,122,14,fade(REGEN,incoming*(.55f+.45f*pulse)),3);
+        text(c,"ДВС",464,91,22,mix(MUTED,ICE,gas),BOLD);
+        text(c,"Электромотор",464,349,21,mix(MUTED,coil,electric),BOLD);
+        text(c,percent,777,137,35,valid ? cells : MUTED,BOLD);
+        text(c,"Батарея",777,310,22,WHITE,MEDIUM);
     }
 
-    private void drawAllOemHighways(Canvas canvas) {
-        HybridState.Mode m = hybridState.mode;
-
-        boolean engToWheels = (m == HybridState.Mode.ENGINE_DRIVE || m == HybridState.Mode.HYBRID_ASSIST);
-        boolean engToMotor = (m == HybridState.Mode.ENGINE_DRIVE || m == HybridState.Mode.HYBRID_ASSIST || m == HybridState.Mode.CHARGING_IDLE);
-        boolean evDrive = (m == HybridState.Mode.EV_DRIVE || m == HybridState.Mode.HYBRID_ASSIST);
-        boolean regen = (m == HybridState.Mode.REGENERATION);
-        boolean chargingIdle = (m == HybridState.Mode.CHARGING_IDLE);
-
-        // Idle dark tracks
-        drawOemTrack(canvas, pathEngToFrontSplitTop, COLOR_TRACK_IDLE, false, false);
-        drawOemTrack(canvas, pathEngToFrontSplitBot, COLOR_TRACK_IDLE, false, false);
-        drawOemTrack(canvas, pathMotorToFrontTop, COLOR_TRACK_IDLE, false, false);
-        drawOemTrack(canvas, pathMotorToFrontBot, COLOR_TRACK_IDLE, false, false);
-        drawOemTrack(canvas, pathBattToMotor, COLOR_TRACK_IDLE, false, false);
-
-        if (engToWheels) {
-            drawOemTrack(canvas, pathEngToFrontSplitTop, COLOR_ORANGE_ICE, true, false);
-            drawOemTrack(canvas, pathEngToFrontSplitBot, COLOR_ORANGE_ICE, true, false);
-            drawOemTrack(canvas, pathEngToRearSplitTop, COLOR_ORANGE_ICE, true, false);
-            drawOemTrack(canvas, pathEngToRearSplitBot, COLOR_ORANGE_ICE, true, false);
-        }
-        if (engToMotor) {
-            drawOemTrack(canvas, pathEngToMotor, COLOR_ORANGE_ICE, true, false);
-        }
-
-        if (evDrive) {
-            drawOemTrack(canvas, pathBattToMotor, COLOR_YELLOW_EV, true, false);
-            drawOemTrack(canvas, pathMotorToFrontTop, COLOR_YELLOW_EV, true, false);
-            drawOemTrack(canvas, pathMotorToFrontBot, COLOR_YELLOW_EV, true, false);
-            drawOemTrack(canvas, pathMotorToRearTop, COLOR_YELLOW_EV, true, false);
-            drawOemTrack(canvas, pathMotorToRearBot, COLOR_YELLOW_EV, true, false);
-        } else if (chargingIdle) {
-            drawOemTrack(canvas, pathBattToMotor, COLOR_GREEN_REGEN, true, true);
-        } else if (regen) {
-            drawOemTrack(canvas, pathMotorToFrontTop, COLOR_GREEN_REGEN, true, true);
-            drawOemTrack(canvas, pathMotorToFrontBot, COLOR_GREEN_REGEN, true, true);
-            drawOemTrack(canvas, pathMotorToRearTop, COLOR_GREEN_REGEN, true, true);
-            drawOemTrack(canvas, pathMotorToRearBot, COLOR_GREEN_REGEN, true, true);
-            drawOemTrack(canvas, pathBattToMotor, COLOR_GREEN_REGEN, true, true);
-        }
+    private static int mix(int a,int b,float f) {
+        return Color.rgb((int)(Color.red(a)*(1-f)+Color.red(b)*f),
+                         (int)(Color.green(a)*(1-f)+Color.green(b)*f),
+                         (int)(Color.blue(a)*(1-f)+Color.blue(b)*f));
     }
 
-    private void drawOemTrack(Canvas canvas, Path path, int color, boolean active, boolean reverse) {
-        if (!active) {
-            paint.setStyle(Paint.Style.STROKE);
-            paint.setStrokeWidth(4f);
-            paint.setColor(color);
-            paint.setPathEffect(null);
-            canvas.drawPath(path, paint);
-            return;
+    // One immutable centreline for both directions. The distance offset carries
+    // the same pulse across junctions instead of restarting at each bend.
+    private static final class Track {
+        final Path path = new Path();
+        final PathMeasure measure;
+        final float length;
+        Track(float x,float y,float endX,float endY) {
+            path.moveTo(x,y);
+            path.lineTo(endX,endY);
+            measure = new PathMeasure(path,false);
+            length = measure.getLength();
         }
-
-        glowPaint.setStyle(Paint.Style.STROKE);
-        glowPaint.setStrokeCap(Paint.Cap.BUTT);
-        glowPaint.setStrokeWidth(16f);
-        glowPaint.setColor(color);
-        glowPaint.setAlpha(45);
-        canvas.drawPath(path, glowPaint);
-
-        float dashLen = 14f;
-        float gapLen = 10f;
-        float cycle = dashLen + gapLen;
-        float phase = (reverse ? animPhase : (1.0f - animPhase)) * cycle * 3f;
-
-        paint.setStyle(Paint.Style.STROKE);
-        paint.setStrokeCap(Paint.Cap.BUTT);
-        paint.setStrokeJoin(Paint.Join.ROUND);
-        paint.setStrokeWidth(8.5f);
-        paint.setColor(color);
-        paint.setPathEffect(new DashPathEffect(new float[]{dashLen, gapLen}, phase));
-        canvas.drawPath(path, paint);
-        paint.setPathEffect(null);
-
-        pathMeasure.setPath(path, false);
-        float len = pathMeasure.getLength();
-        if (len > 20f) {
-            float tipDist = reverse ? 4f : (len - 4f);
-            if (pathMeasure.getPosTan(tipDist, pos, tan)) {
-                float deg = (float) Math.toDegrees(Math.atan2(tan[1], tan[0]));
-                if (reverse) deg += 180f;
-
-                canvas.save();
-                canvas.translate(pos[0], pos[1]);
-                canvas.rotate(deg);
-
-                arrowHeadPaint.setColor(color);
-                Path head = new Path();
-                head.moveTo(6f, 0f);
-                head.lineTo(-10f, -9f);
-                head.lineTo(-10f, 9f);
-                head.close();
-                canvas.drawPath(head, arrowHeadPaint);
-
-                canvas.restore();
+        Track(float x,float y,float cornerX,float cornerY,float endX,float endY) {
+            this(x,y,cornerX,cornerY,cornerX,endY,endX,endY);
+        }
+        Track(float x,float y,float u,float v,float a,float b,float endX,float endY) {
+            path.moveTo(x,y);
+            path.lineTo(u-Math.signum(u-x)*18,v);
+            path.quadTo(u,v,u,v+Math.signum(b-v)*18);
+            if (a!=endX) {
+                path.lineTo(a,b-Math.signum(b-v)*18);
+                path.quadTo(a,b,a+Math.signum(endX-a)*18,b);
             }
+            path.lineTo(endX,endY);
+            measure = new PathMeasure(path,false);
+            length = measure.getLength();
         }
     }
 
-    private void drawOemCarBody(Canvas canvas) {
-        paint.setStyle(Paint.Style.FILL);
-        RadialGradient grad = new RadialGradient(
-                getWidth() * 0.5f, getHeight() * 0.5f, getWidth() * 0.55f,
-                Color.parseColor("#1A4896"), Color.parseColor("#0B2045"),
-                Shader.TileMode.CLAMP);
-        paint.setShader(grad);
-        canvas.drawRoundRect(carBody, 64f, 64f, paint);
-        paint.setShader(null);
+    private final float[] pos=new float[2], tangent=new float[2];
 
-        paint.setStyle(Paint.Style.STROKE);
-        paint.setStrokeWidth(2.5f);
-        paint.setColor(Color.parseColor("#3267BD"));
-        canvas.drawRoundRect(carBody, 64f, 64f, paint);
-
-        boolean regen = (hybridState.mode == HybridState.Mode.REGENERATION);
-        paint.setStyle(Paint.Style.FILL);
-        paint.setColor(regen ? Color.parseColor("#FF2E2E") : Color.parseColor("#5C1922"));
-        float tlH = carBody.height() * 0.14f;
-        canvas.drawRoundRect(new RectF(carBody.right - 6f, carBody.top + 22f, carBody.right + 2f, carBody.top + 22f + tlH), 3f, 3f, paint);
-        canvas.drawRoundRect(new RectF(carBody.right - 6f, carBody.bottom - 22f - tlH, carBody.right + 2f, carBody.bottom - 22f), 3f, 3f, paint);
+    private void beam(Canvas c,Track t,int color,float strength,boolean reverse,float offset) {
+        if (strength<.01f) return;
+        path(c,t.path,fade(color,.08f*strength),28);
+        path(c,t.path,fade(color,.19f*strength),16);
+        path(c,t.path,fade(color,.6f*strength),7);
+        path(c,t.path,fade(color,.9f*strength),2);
+        for (float d=(phase-offset+768)%48;d<t.length;d+=48) {
+            float a = strength*Math.min(1,Math.min(d,t.length-d)/10);
+            t.measure.getPosTan(reverse ? t.length-d : d,pos,tangent);
+            c.save();
+            c.translate(pos[0],pos[1]);
+            c.rotate((float)Math.toDegrees(Math.atan2(tangent[1],tangent[0]))+(reverse?180:0));
+            line(c,-24,0,-5,0,fade(color,a*.46f),5);
+            line(c,-14,0,0,0,fade(WHITE,a*.74f),2);
+            path(c,arrow,fade(color,a),6);
+            path(c,arrow,fade(WHITE,a),3.2f);
+            c.restore();
+        }
     }
-                                 }
+}

@@ -39,10 +39,8 @@ import java.util.List;
 public class MainActivity extends AppCompatActivity implements ObdManager.ObdListener {
 
     private EnergyFlowView energyFlowView;
-    private TextView tvModeBadge;
-    private TextView tvObdStatus;
-    private TextView valSoc, valVoltage, valCurrent, valRpm, valSpeed, valTemp;
     private Button btnToggleDemo, btnConnectObd;
+    private boolean demo;
 
     private ObdManager obdManager;
     private HybridState currentState = new HybridState();
@@ -78,49 +76,55 @@ public class MainActivity extends AppCompatActivity implements ObdManager.ObdLis
 
     private void initViews() {
         energyFlowView = findViewById(R.id.energyFlowView);
-        tvModeBadge = findViewById(R.id.tvModeBadge);
-        tvObdStatus = findViewById(R.id.tvObdStatus);
-
-        valSoc = findViewById(R.id.valSoc);
-        valVoltage = findViewById(R.id.valVoltage);
-        valCurrent = findViewById(R.id.valCurrent);
-        valRpm = findViewById(R.id.valRpm);
-        valSpeed = findViewById(R.id.valSpeed);
-        valTemp = findViewById(R.id.valTemp);
-
         btnToggleDemo = findViewById(R.id.btnToggleDemo);
         btnConnectObd = findViewById(R.id.btnConnectObd);
-    }
-
-    private void setupButtons() {
-        btnToggleDemo.setOnClickListener(v -> cycleDemoState());
-
-        btnConnectObd.setOnClickListener(v -> {
-            stopDemoMode();
-            checkPermissionsAndConnect();
+        energyFlowView.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> {
+            float scale = EnergyFlowView.uiScale(r - l, b - t);
+            placeButton(btnToggleDemo, r - l, scale, 860);
+            placeButton(btnConnectObd, r - l, scale, 1016);
         });
     }
 
-    private void startDemoMode() {
-        currentState.isDemoMode = true;
-        tvObdStatus.setText("РЕЖИМ: ДЕМО");
-        tvObdStatus.setTextColor(ContextCompat.getColor(this, R.color.cyan_electric));
+    private static void placeButton(Button button, int width, float scale, int x) {
+        android.widget.FrameLayout.LayoutParams lp = new android.widget.FrameLayout.LayoutParams(
+                Math.round(156 * scale), Math.round(90 * scale));
+        lp.gravity = android.view.Gravity.TOP | android.view.Gravity.LEFT;
+        lp.leftMargin = Math.round(width * .5f + (x - 600) * scale);
+        button.setLayoutParams(lp);
+    }
 
+    private void setupButtons() {
+        btnToggleDemo.setOnClickListener(v -> {
+            if (!demo) {
+                obdManager.stop();
+                startDemoMode();
+            } else {
+                cycleDemoState();
+                demoHandler.removeCallbacks(demoRunnable);
+                demoHandler.postDelayed(demoRunnable, 5000);
+            }
+        });
+        btnConnectObd.setOnClickListener(v -> checkPermissionsAndConnect());
+    }
+
+    private void startDemoMode() {
+        demo = true;
+        currentState = new HybridState();
+        btnToggleDemo.setContentDescription("Демо. Следующий режим");
         demoRunnable = new Runnable() {
-            @Override
-            public void run() {
-                if (currentState.isDemoMode) {
-                    cycleDemoState();
-                    demoHandler.postDelayed(this, 5000);
-                }
+            @Override public void run() {
+                if (!demo) return;
+                cycleDemoState();
+                demoHandler.postDelayed(this, 5000);
             }
         };
-        demoHandler.postDelayed(demoRunnable, 1000);
+        demoRunnable.run();
     }
 
     private void stopDemoMode() {
-        currentState.isDemoMode = false;
-        demoHandler.removeCallbacks(demoRunnable);
+        demo = false;
+        btnToggleDemo.setContentDescription("Перейти в демо");
+        if (demoRunnable != null) demoHandler.removeCallbacks(demoRunnable);
     }
 
     private void cycleDemoState() {
@@ -177,33 +181,7 @@ public class MainActivity extends AppCompatActivity implements ObdManager.ObdLis
                 currentState.batteryTemp = 25.0;
                 break;
         }
-        applyStateToUi(currentState);
-    }
-
-    private void applyStateToUi(HybridState state) {
-        energyFlowView.updateState(state);
-
-        tvModeBadge.setText(state.mode.getTitle());
-        switch (state.mode) {
-            case REGENERATION:
-            case CHARGING_IDLE:
-                tvModeBadge.setTextColor(ContextCompat.getColor(this, R.color.green_regen));
-                break;
-            case ENGINE_DRIVE:
-            case HYBRID_ASSIST:
-                tvModeBadge.setTextColor(ContextCompat.getColor(this, R.color.amber_engine));
-                break;
-            default:
-                tvModeBadge.setTextColor(ContextCompat.getColor(this, R.color.cyan_electric));
-                break;
-        }
-
-        valSoc.setText(String.format("%.1f%%", state.soc));
-        valVoltage.setText(String.format("%.1f В", state.voltage));
-        valCurrent.setText(String.format("%+.1f А", state.current));
-        valRpm.setText(state.rpm > 0 ? state.rpm + " RPM" : "0 RPM");
-        valSpeed.setText(state.speed + " км/ч");
-        valTemp.setText(String.format("%.1f °C", state.batteryTemp));
+        energyFlowView.updateState(currentState);
     }
 
     private void checkPermissionsAndConnect() {
@@ -257,12 +235,12 @@ public class MainActivity extends AppCompatActivity implements ObdManager.ObdLis
 
         LinearLayout container = new LinearLayout(this);
         container.setOrientation(LinearLayout.VERTICAL);
-        container.setBackgroundColor(Color.parseColor("#0D1526"));
+        container.setBackgroundColor(Color.parseColor("#09141D"));
         container.setPadding(24, 20, 24, 16);
 
         TextView title = new TextView(this);
-        title.setText("🔍 Поиск ELM327 по Bluetooth…");
-        title.setTextColor(Color.parseColor("#00E5FF"));
+        title.setText("Поиск ELM327 по Bluetooth…");
+        title.setTextColor(Color.parseColor("#75F0DA"));
         title.setTextSize(15f);
         title.setPadding(0, 0, 0, 10);
         container.addView(title);
@@ -283,7 +261,7 @@ public class MainActivity extends AppCompatActivity implements ObdManager.ObdLis
             }
         };
         listView.setAdapter(adapter);
-        listView.setBackgroundColor(Color.parseColor("#13203B"));
+        listView.setBackgroundColor(Color.parseColor("#10232E"));
         LinearLayout.LayoutParams lpList = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, 240);
         container.addView(listView, lpList);
@@ -314,7 +292,7 @@ public class MainActivity extends AppCompatActivity implements ObdManager.ObdLis
         adapter.notifyDataSetChanged();
 
         TextView logView = new TextView(this);
-        logView.setTextColor(Color.parseColor("#00E5FF"));
+        logView.setTextColor(Color.parseColor("#75F0DA"));
         logView.setTextSize(12f);
         logView.setPadding(8, 12, 8, 8);
         logView.setText("Показаны только OBD/ELM адаптеры. Идёт поиск рядом (Classic + BLE)…");
@@ -453,13 +431,15 @@ public class MainActivity extends AppCompatActivity implements ObdManager.ObdLis
             } catch (SecurityException ignored) {}
             title.setText("Подключение…");
             logView.setText("Запуск теста подключения...");
+            stopDemoMode();
+            energyFlowView.waiting(false);
             obdManager.connectToDevice(devices.get(position));
         });
 
         dialog.show();
 
         dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
-            title.setText("🔍 Поиск ELM327 (Classic + BLE)…");
+            title.setText("Поиск ELM327 (Classic + BLE)…");
             try {
                 if (btAdapter.isDiscovering()) btAdapter.cancelDiscovery();
                 btAdapter.startDiscovery();
@@ -505,19 +485,14 @@ public class MainActivity extends AppCompatActivity implements ObdManager.ObdLis
 
     @Override
     public void onConnectionStateChanged(boolean connected, String message) {
-        tvObdStatus.setText(message);
-        tvObdStatus.setTextColor(connected ?
-                ContextCompat.getColor(this, R.color.green_regen) :
-                ContextCompat.getColor(this, R.color.amber_engine));
-        if (connected) {
-            Toast.makeText(this, message, Toast.LENGTH_SHORT).show();
-        }
+        if (demo) return;
+        energyFlowView.waiting(connected);
+        Toast.makeText(this, message, Toast.LENGTH_SHORT).show();
     }
 
     @Override
     public void onDataReceived(HybridState state) {
-        this.currentState = state;
-        applyStateToUi(state);
+        if (!demo) energyFlowView.updateState(state);
     }
 
     @Override

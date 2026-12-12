@@ -65,6 +65,7 @@ public class ObdManager {
         void onLog(String line);
     }
 
+    private final VehicleProfile profile;
     private final Context appContext;
     private final ObdListener listener;
     private DiagnosticListener diagListener;
@@ -83,8 +84,10 @@ public class ObdManager {
 
     private Thread workerThread;
     private volatile boolean isRunning = false;
+    private volatile int session;
 
-    public ObdManager(Context context, ObdListener listener) {
+    public ObdManager(Context context, ObdListener listener, VehicleProfile profile) {
+        this.profile = profile;
         this.appContext = context.getApplicationContext();
         this.listener = listener;
     }
@@ -141,7 +144,8 @@ public class ObdManager {
 
         stop();
         isRunning = true;
-        workerThread = new Thread(() -> runConnectionLoop(device));
+        int id = session;
+        workerThread = new Thread(() -> runConnectionLoop(device, id));
         workerThread.setName("VellfireObdWorker");
         workerThread.start();
     }
@@ -155,7 +159,7 @@ public class ObdManager {
         }
     }
 
-    private void runConnectionLoop(BluetoothDevice device) {
+    private void runConnectionLoop(BluetoothDevice device, int id) {
         String devName = "ELM327";
         try { if (device.getName() != null) devName = device.getName(); } catch (SecurityException ignored) {}
         String mac = device.getAddress();
@@ -180,7 +184,9 @@ public class ObdManager {
             }
         } catch (Exception ignored) {}
 
+        if (session != id) return;
         boolean classicConnected = tryClassicRfcomm(device);
+        if (session != id) return;
         boolean bleConnected = false;
 
         if (!classicConnected) {
@@ -188,6 +194,7 @@ public class ObdManager {
             bleConnected = tryBleGatt(device);
         }
 
+        if (session != id) return;
         if (!classicConnected && !bleConnected) {
             logDiag("ИТОГ: Сокет не открыт ни по Classic, ни по BLE.");
             notifyState(false, "Нет связи с " + devName);
@@ -201,50 +208,59 @@ public class ObdManager {
             }
 
             notifyState(true, "Связь: " + devName);
-            logDiag("Инициализация ELM327 (ATZ + ATAL + ATSP6)...");
+            logDiag("Инициализация ELM327…");
 
             String atzResp = initElm327();
             logDiag("ATZ: " + (atzResp.isEmpty() ? "(таймаут)" : atzResp));
 
+            if (session != id) return;
             HybridState state = new HybridState();
             state.isConnected = true;
             state.isDemoMode = false;
 
-            boolean supportsToyotaCan = testToyotaCan();
-            logDiag("Toyota Hybrid CAN (7E3): " + (supportsToyotaCan ? "ДА" : "НЕТ (Mode 01)"));
-
+            boolean toyota = profile == VehicleProfile.VELLFIRE && testToyotaCan();
+            logDiag(toyota ? "Профиль: Toyota Hybrid CAN" : "Профиль: стандартный OBD-II");
             long lastToyotaPoll = 0;
-
-            while (isRunning && (bleReady || (socket != null && socket.isConnected()))) {
+            int extra = 0;
+            if (profile != VehicleProfile.VELLFIRE) sendCmd("0100", 12000);
+            while (isRunning && session == id && (bleReady || (socket != null && socket.isConnected()))) {
                 long now = System.currentTimeMillis();
 
                 String rpmResp = sendCmd("010C");
                 int rpm = parseRpm(rpmResp);
-                if (rpm >= 0) state.rpm = rpm;
+                state.rpm = rpm;
 
                 String speedResp = sendCmd("010D");
                 int speed = parseSpeed(speedResp);
-                if (speed >= 0) state.speed = speed;
+                state.speed = speed;
 
-                if (supportsToyotaCan && (now - lastToyotaPoll) > 500) {
-                    lastToyotaPoll = now;
-                    pollToyotaBattery(state);
+                if (toyota) {
+                    if (now - lastToyotaPoll > 500) {
+                        lastToyotaPoll = now;
+                        state.clearBattery();
+                        pollToyotaBattery(state);
+                    }
+                } else {
+                    // One secondary request per cycle keeps speed updates responsive.
+                    String pid = STANDARD[extra++ % STANDARD.length];
+                    parseStandard(pid, sendCmd("01" + pid), state);
                 }
-
-                computeHybridFlow(state);
+                computeFlow(state, profile);
 
                 final HybridState copy = cloneState(state);
-                mainHandler.post(() -> listener.onDataReceived(copy));
+                mainHandler.post(() -> { if (isRunning && session == id) listener.onDataReceived(copy); });
 
                 Thread.sleep(150);
             }
+            if (isRunning && session == id) notifyState(false, "Связь потеряна");
 
         } catch (Exception e) {
+            if (session != id) return;
             Log.e(TAG, "OBD loop exception", e);
             logDiag("Обрыв связи: " + e.getMessage());
             notifyState(false, "Связь потеряна");
         } finally {
-            closeTransport();
+            if (session == id) closeTransport();
         }
     }
 
@@ -398,7 +414,7 @@ public class ObdManager {
         sendCmd("ATAL");    // Allow Long (>7 byte) Toyota Hybrid CAN frames
         sendCmd("ATCAF1");  // CAN Auto Formatting on
         sendCmd("ATAT1");   // Adaptive timing
-        sendCmd("ATSP6");   // ISO 15765-4 CAN 11-bit 500k
+        sendCmd(profile == VehicleProfile.VELLFIRE ? "ATSP6" : "ATSP0");
         Thread.sleep(200);
         return atz;
     }
@@ -422,7 +438,7 @@ public class ObdManager {
             boolean ok = respCE != null && respCE.contains("61CE");
             if (!ok) {
                 String resp01 = sendCmd("2101");
-                ok = resp01 != null && (resp01.contains("6101") || resp01.length() > 8);
+                ok = resp01 != null && resp01.contains("6101");
             }
             sendCmd("ATSH7DF");
             sendCmd("ATAR");
@@ -553,30 +569,57 @@ public class ObdManager {
         } catch (Exception ignored) {}
     }
 
-    static void computeHybridFlow(HybridState state) {
-        if (state.speed == 0 && state.rpm == 0) {
-            state.mode = HybridState.Mode.STOPPED;
-            if (state.current > 5.0) state.current = 1.2;
-        } else if (state.speed > 5 && state.rpm < 1200 && state.current < -1.0) {
-            state.mode = HybridState.Mode.REGENERATION;
-        } else if (state.rpm == 0 && state.speed > 0) {
-            state.mode = HybridState.Mode.EV_DRIVE;
-            if (state.current <= 0) state.current = 12.0 + (state.speed * 0.3);
-        } else if (state.rpm > 1600 && state.speed > 30) {
-            state.mode = HybridState.Mode.HYBRID_ASSIST;
-            if (state.current <= 0) state.current = 28.0;
-        } else if (state.rpm > 900 && state.speed == 0) {
-            state.mode = HybridState.Mode.CHARGING_IDLE;
-            state.current = -14.0;
-        } else {
-            state.mode = HybridState.Mode.ENGINE_DRIVE;
-            state.current = 2.5;
+    private static final String[] STANDARD = {"42", "05", "04", "11"};
+
+    static void parseStandard(String pid, String reply, HybridState s) {
+        double value = Double.NaN;
+        int offset = reply.indexOf("41" + pid);
+        int size = "42".equals(pid) ? 4 : 2;
+        if (offset >= 0 && reply.length() >= offset + 4 + size) {
+            try {
+                value = Integer.parseInt(reply.substring(offset + 4, offset + 4 + size), 16);
+            } catch (NumberFormatException ignored) { }
+        }
+        switch (pid) {
+            case "04": s.load = value * 100 / 255; break;
+            case "05": s.coolant = value - 40; break;
+            case "11": s.throttle = value * 100 / 255; break;
+            case "42": s.ecuVoltage = value / 1000; break;
         }
     }
 
-    private synchronized String sendCmd(String cmd) {
+    static void computeHybridFlow(HybridState s) {
+        computeFlow(s, VehicleProfile.VELLFIRE);
+    }
+
+    static void computeFlow(HybridState s, VehicleProfile car) {
+        boolean gas = car.hasEngine() && s.rpm > 0;
+        boolean discharge = car.hasBattery() && s.current > 1;
+        boolean charging = car.hasBattery() && s.current < -1;
+        if (s.speed < 0) {
+            s.mode = HybridState.Mode.UNKNOWN;
+        } else if (s.speed == 0) {
+            s.mode = gas ? (charging ? HybridState.Mode.CHARGING_IDLE : HybridState.Mode.IDLE)
+                    : HybridState.Mode.STOPPED;
+        } else if (charging && (!car.hasEngine() || s.rpm == 0)) {
+            s.mode = HybridState.Mode.REGENERATION;
+        } else if (gas) {
+            s.mode = discharge ? HybridState.Mode.HYBRID_ASSIST : HybridState.Mode.ENGINE_DRIVE;
+        } else if (discharge) {
+            s.mode = HybridState.Mode.EV_DRIVE;
+        } else {
+            // Speed alone cannot distinguish propulsion from regenerative braking.
+            s.mode = HybridState.Mode.COAST;
+        }
+    }
+
+    private String sendCmd(String cmd) {
+        return sendCmd(cmd, 1600);
+    }
+
+    private synchronized String sendCmd(String cmd, int timeoutMs) {
         if (bleReady && bluetoothGatt != null && bleWriteChar != null) {
-            return sendBleCmd(cmd);
+            return sendBleCmd(cmd, timeoutMs);
         }
         if (outputStream == null || inputStream == null) return "";
         try {
@@ -587,7 +630,7 @@ public class ObdManager {
             byte[] buf = new byte[256];
             long start = System.currentTimeMillis();
 
-            while ((System.currentTimeMillis() - start) < 1500) {
+            while (isRunning && (System.currentTimeMillis() - start) < timeoutMs) {
                 if (inputStream.available() > 0) {
                     int read = inputStream.read(buf);
                     if (read > 0) {
@@ -605,15 +648,15 @@ public class ObdManager {
         }
     }
 
-    private String sendBleCmd(String cmd) {
+    private String sendBleCmd(String cmd, int timeoutMs) {
         try {
             bleRxQueue.clear();
             bleWriteChar.setValue((cmd + "\r").getBytes());
             bluetoothGatt.writeCharacteristic(bleWriteChar);
 
             StringBuilder sb = new StringBuilder();
-            long deadline = System.currentTimeMillis() + 1600;
-            while (System.currentTimeMillis() < deadline) {
+            long deadline = System.currentTimeMillis() + timeoutMs;
+            while (isRunning && System.currentTimeMillis() < deadline) {
                 String chunk = bleRxQueue.poll(100, TimeUnit.MILLISECONDS);
                 if (chunk != null) {
                     sb.append(chunk);
@@ -651,6 +694,10 @@ public class ObdManager {
     private HybridState cloneState(HybridState src) {
         HybridState c = new HybridState();
         c.mode = src.mode;
+        c.coolant = src.coolant;
+        c.load = src.load;
+        c.throttle = src.throttle;
+        c.ecuVoltage = src.ecuVoltage;
         c.soc = src.soc;
         c.voltage = src.voltage;
         c.current = src.current;
@@ -663,6 +710,7 @@ public class ObdManager {
     }
 
     public void stop() {
+        session++;
         isRunning = false;
         if (workerThread != null) {
             workerThread.interrupt();
@@ -698,6 +746,9 @@ public class ObdManager {
     }
 
     private void notifyState(boolean connected, String message) {
-        mainHandler.post(() -> listener.onConnectionStateChanged(connected, message));
+        int id = session;
+        mainHandler.post(() -> {
+            if (session == id) listener.onConnectionStateChanged(connected, message);
+        });
     }
                 }

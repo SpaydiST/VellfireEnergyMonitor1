@@ -4,6 +4,9 @@ public class HybridState {
 
     public enum Mode {
         STOPPED("ГОТОВ / СТОЯНКА"),
+        UNKNOWN("НЕТ ДАННЫХ"),
+        COAST("ДВИЖЕНИЕ"),
+        IDLE("ХОЛОСТОЙ ХОД"),
         EV_DRIVE("ЭЛЕКТРОТЯГА (EV)"),
         ENGINE_DRIVE("ДВИЖЕНИЕ НА ДВС"),
         HYBRID_ASSIST("РАЗГОН: ДВС + ЭЛЕКТРОМОТОР"),
@@ -21,17 +24,15 @@ public class HybridState {
         }
     }
 
-    public Mode mode = Mode.EV_DRIVE;
-    public double soc = 46.5;          // % State of Charge
-    public double voltage = 288.9;     // V
-    public double current = 11.4;      // A (positive = discharge, negative = charge)
-    public int rpm = 0;                // Engine RPM
-    public int speed = 0;              // km/h
-    public double batteryTemp = 24.5;  // °C
-    public boolean isConnected = false;
-    public boolean isDemoMode = true;
+    public Mode mode = Mode.UNKNOWN;
+    public double soc = Double.NaN, voltage = Double.NaN, current = Double.NaN;
+    public double batteryTemp = Double.NaN, ecuVoltage = Double.NaN;
+    public double coolant = Double.NaN, load = Double.NaN, throttle = Double.NaN;
+    public int rpm = -1, speed = -1;
+    public boolean isConnected, isDemoMode;
 
-    public HybridState() {
+    void clearBattery() {
+        soc = voltage = current = batteryTemp = Double.NaN;
     }
 
     public double getPowerKw() {

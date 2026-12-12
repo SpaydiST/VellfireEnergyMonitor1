@@ -40,7 +40,8 @@ public class MainActivity extends AppCompatActivity implements ObdManager.ObdLis
 
     private EnergyFlowView energyFlowView;
     private Button btnToggleDemo, btnConnectObd;
-    private boolean demo;
+    private boolean demo, classic;
+    private VehicleProfile profile;
 
     private ObdManager obdManager;
     private HybridState currentState = new HybridState();
@@ -55,8 +56,11 @@ public class MainActivity extends AppCompatActivity implements ObdManager.ObdLis
         setFullscreenMode();
         setContentView(R.layout.activity_main);
 
+        profile = VehicleProfile.restore(getPreferences(MODE_PRIVATE).getString("car", ""));
+        classic = getPreferences(MODE_PRIVATE).getBoolean("classic", false);
         initViews();
-        obdManager = new ObdManager(this, this);
+        energyFlowView.configure(profile, classic);
+        obdManager = new ObdManager(this, this, profile);
 
         setupButtons();
         startDemoMode();
@@ -78,19 +82,62 @@ public class MainActivity extends AppCompatActivity implements ObdManager.ObdLis
         energyFlowView = findViewById(R.id.energyFlowView);
         btnToggleDemo = findViewById(R.id.btnToggleDemo);
         btnConnectObd = findViewById(R.id.btnConnectObd);
+        Button car = headerButton("Выбрать автомобиль и привод");
+        Button camera = headerButton("Сменить ракурс");
+        car.setOnClickListener(v -> chooseCar());
+        camera.setOnClickListener(v -> {
+            classic = !classic;
+            getPreferences(MODE_PRIVATE).edit().putBoolean("classic", classic).apply();
+            energyFlowView.configure(profile, classic);
+        });
         energyFlowView.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> {
             float scale = EnergyFlowView.uiScale(r - l, b - t);
-            placeButton(btnToggleDemo, r - l, scale, 860);
-            placeButton(btnConnectObd, r - l, scale, 1016);
+            placeButton(car, r - l, scale, 12, 292);
+            placeButton(camera, r - l, scale, 760, 100);
+            placeButton(btnToggleDemo, r - l, scale, 860, 156);
+            placeButton(btnConnectObd, r - l, scale, 1016, 156);
         });
     }
 
-    private static void placeButton(Button button, int width, float scale, int x) {
+    private static void placeButton(Button button, int width, float scale, int x, int w) {
         android.widget.FrameLayout.LayoutParams lp = new android.widget.FrameLayout.LayoutParams(
-                Math.round(156 * scale), Math.round(90 * scale));
+                Math.round(w * scale), Math.round(90 * scale));
         lp.gravity = android.view.Gravity.TOP | android.view.Gravity.LEFT;
         lp.leftMargin = Math.round(width * .5f + (x - 600) * scale);
         button.setLayoutParams(lp);
+    }
+
+    private Button headerButton(String label) {
+        Button button = new Button(this);
+        button.setContentDescription(label);
+        button.setStateListAnimator(null);
+        android.util.TypedValue bg = new android.util.TypedValue();
+        getTheme().resolveAttribute(android.R.attr.selectableItemBackground, bg, true);
+        button.setBackgroundResource(bg.resourceId);
+        ((android.widget.FrameLayout) energyFlowView.getParent()).addView(button);
+        return button;
+    }
+
+    private void chooseCar() {
+        VehicleProfile[] cars = VehicleProfile.values();
+        String[] names = new String[cars.length];
+        for (int i = 0; i < cars.length; i++) names[i] = cars[i].label;
+        new AlertDialog.Builder(this)
+                .setTitle(demo ? "Автомобиль и привод" : "Смена профиля отключит OBD и запустит демо")
+                .setSingleChoiceItems(names, profile.ordinal(), (dialog, index) -> {
+                    dialog.dismiss();
+                    if (profile == cars[index]) return;
+                    stopDemoMode();
+                    obdManager.stop();
+                    profile = cars[index];
+                    getPreferences(MODE_PRIVATE).edit().putString("car", profile.name()).apply();
+                    obdManager = new ObdManager(this, this, profile);
+                    energyFlowView.waiting(false);
+                    energyFlowView.configure(profile, classic);
+                    demoStep = 0;
+                    startDemoMode();
+                })
+                .setNegativeButton("Отмена", null).show();
     }
 
     private void setupButtons() {
@@ -110,6 +157,7 @@ public class MainActivity extends AppCompatActivity implements ObdManager.ObdLis
     private void startDemoMode() {
         demo = true;
         currentState = new HybridState();
+        currentState.isDemoMode = true;
         btnToggleDemo.setContentDescription("Демо. Следующий режим");
         demoRunnable = new Runnable() {
             @Override public void run() {
@@ -132,7 +180,6 @@ public class MainActivity extends AppCompatActivity implements ObdManager.ObdLis
         switch (demoStep) {
             case 0:
                 // EV Mode
-                currentState.mode = HybridState.Mode.EV_DRIVE;
                 currentState.soc = 46.5;
                 currentState.voltage = 288.9;
                 currentState.current = 14.2;
@@ -142,7 +189,6 @@ public class MainActivity extends AppCompatActivity implements ObdManager.ObdLis
                 break;
             case 1:
                 // Hybrid Assist (Engine + Motor acceleration)
-                currentState.mode = HybridState.Mode.HYBRID_ASSIST;
                 currentState.soc = 45.8;
                 currentState.voltage = 279.4;
                 currentState.current = 38.6;
@@ -152,17 +198,15 @@ public class MainActivity extends AppCompatActivity implements ObdManager.ObdLis
                 break;
             case 2:
                 // Engine drive
-                currentState.mode = HybridState.Mode.ENGINE_DRIVE;
                 currentState.soc = 46.0;
                 currentState.voltage = 286.0;
-                currentState.current = 3.2;
+                currentState.current = 0.6;
                 currentState.rpm = 1480;
                 currentState.speed = 50;
                 currentState.batteryTemp = 25.1;
                 break;
             case 3:
                 // Regeneration / Braking
-                currentState.mode = HybridState.Mode.REGENERATION;
                 currentState.soc = 47.2;
                 currentState.voltage = 296.8;
                 currentState.current = -22.5; // charging
@@ -172,7 +216,6 @@ public class MainActivity extends AppCompatActivity implements ObdManager.ObdLis
                 break;
             case 4:
                 // Charging while stopped/idle
-                currentState.mode = HybridState.Mode.CHARGING_IDLE;
                 currentState.soc = 47.8;
                 currentState.voltage = 294.0;
                 currentState.current = -15.0; // charging
@@ -181,6 +224,19 @@ public class MainActivity extends AppCompatActivity implements ObdManager.ObdLis
                 currentState.batteryTemp = 25.0;
                 break;
         }
+        currentState.ecuVoltage = 13.9;
+        currentState.load = currentState.rpm > 0 ? 48 : 0;
+        currentState.throttle = currentState.rpm > 0 ? 31 : 0;
+        currentState.coolant = 86;
+        if (!profile.hasBattery()) {
+            currentState.clearBattery();
+            currentState.rpm = Math.max(850, currentState.rpm);
+        } else if (!profile.hasEngine()) {
+            currentState.rpm = -1;
+            if (currentState.speed == 0) currentState.current = 0;
+            currentState.load = currentState.coolant = currentState.throttle = Double.NaN;
+        }
+        ObdManager.computeFlow(currentState, profile);
         energyFlowView.updateState(currentState);
     }
 
@@ -196,6 +252,9 @@ public class MainActivity extends AppCompatActivity implements ObdManager.ObdLis
         }
         // Always request Fine Location (required by Android 10-15 for BT discovery)
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                perms.add(Manifest.permission.ACCESS_COARSE_LOCATION);
+            }
             perms.add(Manifest.permission.ACCESS_FINE_LOCATION);
         }
 
@@ -273,21 +332,6 @@ public class MainActivity extends AppCompatActivity implements ObdManager.ObdLis
             try { name = d.getName() != null ? d.getName() : "OBD"; } catch (SecurityException ignored) {}
             devices.add(d);
             labels.add("[Сохранён] " + name + "  [" + d.getAddress() + "]");
-        }
-        // Ensure known Vellfire adapter MAC is always directly accessible
-        boolean hasKnownMac = false;
-        for (BluetoothDevice d : devices) {
-            if ("00:1D:A5:02:A2:66".equalsIgnoreCase(d.getAddress())) {
-                hasKnownMac = true;
-                break;
-            }
-        }
-        if (!hasKnownMac) {
-            try {
-                BluetoothDevice directObd = btAdapter.getRemoteDevice("00:1D:A5:02:A2:66");
-                devices.add(directObd);
-                labels.add("[Прямой MAC] OBDII  [00:1D:A5:02:A2:66]");
-            } catch (Exception ignored) {}
         }
         adapter.notifyDataSetChanged();
 
@@ -417,7 +461,7 @@ public class MainActivity extends AppCompatActivity implements ObdManager.ObdLis
         obdManager.setDiagnosticListener(line -> {
             logView.append("\n" + line);
             scroll.post(() -> scroll.fullScroll(View.FOCUS_DOWN));
-            if (line.contains("Toyota Hybrid CAN") && dialog.isShowing()) {
+            if (line.startsWith("Профиль:") && dialog.isShowing()) {
                 demoHandler.postDelayed(() -> {
                     if (dialog.isShowing()) dialog.dismiss();
                 }, 1500);

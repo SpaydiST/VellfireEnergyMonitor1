@@ -23,15 +23,15 @@ public final class EnergyFlowView extends View {
     private final float[] level = new float[6];
     private final float[] goal = new float[6];
     private static final int ENGINE = 0, DRIVE = 1, RETURN = 2, CHARGE = 3, ELECTRIC = 4, GAS = 5;
-    private final Track engine = new Track(402,149, 305,149, 305,205);
-    private final Track motor = new Track(405,283, 305,283, 305,227);
-    private final Track cable = new Track(676,216, 591,216, 591,283, 523,283);
-    private final Track refill = new Track(591,216, 676,216);
-    private final Track generator = new Track(525,149, 591,149, 591,216);
-    private final Track upper = new Track(288,204, 288,97);
-    private final Track lower = new Track(288,228, 288,335);
-    private final Track[] routes = {engine, motor, cable, generator, upper, lower};
-
+    private static final String[] OBD_LABELS = {"Скорость", "Обороты", "Нагрузка", "Питание ЭБУ", "Дроссель", "Темп. ОЖ"};
+    private static final String[] OBD_UNITS = {"км/ч", "об/мин", "%", "В", "%", "°C"};
+    private VehicleProfile car = VehicleProfile.VELLFIRE;
+    private boolean classic, standard, knownSoc;
+    private Track engine, motor, cable, generator, rearCable, rearMotor, shaft;
+    private final Track[] wheels = new Track[4];
+    private final float[] wheelX = new float[4];
+    private static final float[] wheelY = {88,324,88,324};
+    private float engineY, motorY;
     private Bitmap plate;
     private float scale, centerX, centerY, bodyScale;
     private String title = "", percent = "";
@@ -53,7 +53,19 @@ public final class EnergyFlowView extends View {
     }
 
     private static String decimal(double v) {
+        if (Double.isNaN(v)) return "—";
         return String.format(Locale.getDefault(), "%.1f", v);
+    }
+
+    void configure(VehicleProfile profile, boolean straight) {
+        car = profile;
+        classic = straight;
+        rebuild();
+    }
+
+    private void rebuild() {
+        if (getWidth() > 0 && getHeight() > 0) buildPlate(getWidth(), getHeight());
+        invalidate();
     }
 
     public void updateState(HybridState s) {
@@ -61,17 +73,24 @@ public final class EnergyFlowView extends View {
         online = !demo && s.isConnected;
         targetSpeed = Math.max(0, s.speed);
         rpm = Math.max(0, s.rpm);
-        watts = (float) Math.abs(s.getPowerKw());
-        targetSoc = Math.max(0, Math.min(100, (float) s.soc));
-        if (!valid) soc = targetSoc;
+        boolean basic = !car.hasBattery() || (!demo && car != VehicleProfile.VELLFIRE)
+                || (!demo && Double.isNaN(s.soc) && Double.isNaN(s.voltage) && Double.isNaN(s.current));
+        if (basic != standard) {
+            standard = basic;
+            rebuild();
+        }
+        watts = Double.isNaN(s.getPowerKw()) ? 0 : (float)Math.abs(s.getPowerKw());
+        knownSoc = !Double.isNaN(s.soc);
+        targetSoc = knownSoc ? Math.max(0, Math.min(100, (float) s.soc)) : 0;
+        if (!valid || !knownSoc) soc = targetSoc;
         valid = true;
-        percent = decimal(targetSoc) + "%";
-        numbers[0] = Integer.toString(s.speed);
-        numbers[1] = Integer.toString(s.rpm);
-        numbers[2] = decimal(s.getPowerKw());
-        numbers[3] = decimal(s.voltage);
-        numbers[4] = decimal(s.current);
-        numbers[5] = decimal(s.batteryTemp);
+        percent = knownSoc ? decimal(targetSoc) + "%" : "—";
+        numbers[0] = s.speed < 0 ? "—" : Integer.toString(s.speed);
+        numbers[1] = s.rpm < 0 ? "—" : Integer.toString(s.rpm);
+        numbers[2] = decimal(standard ? s.load : s.getPowerKw());
+        numbers[3] = decimal(standard ? s.ecuVoltage : s.voltage);
+        numbers[4] = decimal(standard ? s.throttle : s.current);
+        numbers[5] = decimal(standard ? s.coolant : s.batteryTemp);
         java.util.Arrays.fill(goal, 0);
         switch (s.mode) {
             case HYBRID_ASSIST:
@@ -99,18 +118,34 @@ public final class EnergyFlowView extends View {
                 accent = ICE;
                 goal[ENGINE] = goal[GAS] = 1;
                 break;
+            case IDLE:
+                title = "Холостой ход";
+                accent = ICE;
+                goal[GAS] = 1;
+                break;
+            case COAST:
+                title = "Движение";
+                accent = MUTED;
+                break;
+            case UNKNOWN:
+                title = "Нет скорости";
+                accent = MUTED;
+                break;
             default:
                 title = "Стоянка";
                 accent = MUTED;
         }
-        setContentDescription((demo ? "Демо. " : "") + title + ". Заряд " + percent
-                + ". Скорость " + numbers[0] + " км/ч. " + numbers[1] + " об/мин. "
-                + numbers[2] + " кВт. " + numbers[3] + " В. " + numbers[4] + " А. " + numbers[5] + " °C");
+        StringBuilder summary = new StringBuilder(demo ? "Демо. " : "Схема. ");
+        summary.append(title).append(". ").append(car.label);
+        if (knownSoc) summary.append(". Заряд ").append(percent);
+        for (int i=0; i<6; i++) summary.append(". ").append((standard ? OBD_LABELS : LABELS)[i])
+                .append(" ").append(numbers[i]).append(" ").append((standard ? OBD_UNITS : UNITS)[i]);
+        setContentDescription(summary.toString());
         invalidate();
     }
 
     public void waiting(boolean connected) {
-        valid = demo = false;
+        valid = demo = knownSoc = false;
         online = connected;
         title = connected ? "Ожидание данных" : "Нет данных";
         setContentDescription(title);
@@ -127,11 +162,14 @@ public final class EnergyFlowView extends View {
 
     @Override protected void onSizeChanged(int w, int h, int oldW, int oldH) {
         super.onSizeChanged(w, h, oldW, oldH);
-        if (w <= 0 || h <= 0) return;
+        if (w > 0 && h > 0) buildPlate(w,h);
+    }
+
+    private void buildPlate(int w, int h) {
         scale = uiScale(w,h);
         centerX = w * .5f;
         centerY = h * .5f - 14 * scale;
-        bodyScale = Math.min(w / 1140f, (h - 216 * scale) / 432f);
+        bodyScale = Math.min(w / 1190f, (h - 216 * scale) / 432f);
         // Keep the static texture within a modest memory budget, including on tablets.
         float ratio = Math.min(1, 1600f / w);
         plate = Bitmap.createBitmap(Math.round(w * ratio), Math.round(h * ratio), Bitmap.Config.ARGB_8888);
@@ -194,7 +232,7 @@ public final class EnergyFlowView extends View {
         }
         // Sixteen repetitions per wrap. Rate is independent of panel refresh rate.
         phase = (phase + dt * (80 + Math.min(180, watts * 7 + rpm * .018f))) % 768;
-        tread = (tread + dt * Math.min(84, roadSpeed * 1.35f)) % 12;
+        tread = (tread + dt * Math.min(320, roadSpeed * 5.2f)) % 360;
         rotor = (rotor + dt * Math.min(350, rpm * .14f)) % 360;
         return active;
     }
@@ -264,24 +302,29 @@ public final class EnergyFlowView extends View {
             poly(c, i==0 ? 0xFFB4FFE9 : i==1 ? 0xFF48E7CE : 0xFF239CAD,0,
                     x,62,x+15,28,x+26,28,x+11,62);
         }
-        text(c,"VELLFIRE",176,49,32,WHITE,LOGO);
-        text(c,"H Y B R I D",156,69,15,0xFF6CDACD,MEDIUM);
+        text(c,car.badge,176,49,30,WHITE,LOGO);
+        text(c,car == VehicleProfile.VELLFIRE ? "ATH20   /   E-FOUR" : "OBD-II   /   " + car.axle,175,71,16,0xFF6CDACD,MEDIUM);
+        poly(c,MUTED,2.4f,269,41,276,48,283,41);
+        box(c,770,19,83,56,17,0xFF101D27,0);
+        box(c,770,19,83,56,17,0xFF2A4151,1.4f);
+        text(c,"Вид",811,55,22,WHITE,MEDIUM);
         line(c,-600,94,1800,94,0xFF223543,1);
         line(c,-600,h-122,1800,h-122,0xFF2C4150,1.4f);
         for (int i=0; i<6; i++) {
             float x = 109+i*196;
             if (i!=0) line(c,x-98,h-97,x-98,h-26,0xFF273945,1.3f);
-            text(c,LABELS[i],x,h-81,19,MUTED,MEDIUM);
+            text(c,(standard ? OBD_LABELS : LABELS)[i],x,h-81,19,MUTED,MEDIUM);
         }
     }
 
     private void readouts(Canvas c,float h) {
         p.setTextSize(32);
         p.setTypeface(BOLD);
-        float start = 571 - p.measureText(title)*.5f;
-        dot(c,start-23,47,12,fade(accent,.13f),0);
-        dot(c,start-23,47,5.5f,accent,0);
-        text(c,title,571,58,32,WHITE,BOLD);
+        float start = 531 - p.measureText(title)*.5f;
+        dot(c,start-23,online ? 35 : 47,12,fade(accent,.13f),0);
+        dot(c,start-23,online ? 35 : 47,5.5f,accent,0);
+        text(c,title,531,online ? 46 : 58,32,WHITE,BOLD);
+        if (online) text(c,"Потоки по осям условны",531,73,17,MUTED,MEDIUM);
         int color = demo ? 0xFF75F0DA : MUTED;
         box(c,867,19,142,56,17,demo ? 0xFF10302F : 0xFF101D27,0);
         box(c,867,19,142,56,17,demo ? 0xFF266259 : 0xFF253743,1.4f);
@@ -302,7 +345,7 @@ public final class EnergyFlowView extends View {
             float x = 109+i*196;
             p.setTypeface(MEDIUM);
             p.setTextSize(18);
-            float unit = p.measureText(UNITS[i]);
+            float unit = p.measureText((standard ? OBD_UNITS : UNITS)[i]);
             p.setTypeface(BOLD);
             p.setTextSize(38);
             float size = 38 * Math.min(1, (165-unit)/Math.max(1,p.measureText(numbers[i])));
@@ -310,112 +353,198 @@ public final class EnergyFlowView extends View {
             float value = p.measureText(numbers[i]);
             int fg = !valid ? MUTED : i==2 && (goal[RETURN]>0 || goal[CHARGE]>0) ? REGEN : WHITE;
             text(c,numbers[i],x-(unit+8)/2,h-32,size,fg,BOLD);
-            text(c,UNITS[i],x+(value+8)/2,h-33,18,MUTED,MEDIUM);
+            text(c,(standard ? OBD_UNITS : UNITS)[i],x+(value+8)/2,h-33,18,MUTED,MEDIUM);
         }
     }
 
+    // Front is on the left. The distant pair is smaller and shifted along
+    // the axle projection. The straight view keeps the same functional graph.
     private void chassis(Canvas c) {
+        engineY = car.hasBattery() ? 146 : 206;
+        motorY = car.hasEngine() ? 270 : 206;
+        wheelX[0] = classic ? 230 : 282;
+        wheelX[1] = classic ? 230 : 178;
+        wheelX[2] = classic ? 970 : 1022;
+        wheelX[3] = classic ? 970 : 918;
         c.save();
-        c.scale(1,.52f);
-        glow(c,600,415,744,0xFF163847);
+        c.scale(1,.5f);
+        glow(c,600,444,810,0xFF1E455D);
         c.restore();
-        for (int x=0;x<=1200;x+=32) for (int y=8;y<432;y+=32) {
-            dot(c,x,y,1,0x324C8296,0);
+        // Ground grid, cutaway deck and a rim of reflected light.
+        for(int x=-200; x<=1520; x+=78) {
+            line(c,600+(x-600)*.72f+(classic?0:123),4,x-(classic?0:114),427,0x28507890,1);
         }
-        // Mirror the two halves of the cutaway around the vehicle centreline.
-        for (int i=0;i<2;i++) {
+        for(int i=0;i<10;i++) line(c,-140,17+i*23+i*i*2.35f,1360,17+i*23+i*i*2.35f,0x25577C94,1);
+        if (!classic) {
+            for(int i=0;i<3;i++) {
+                c.save();
+                c.translate(0, i==0?25:i==1?14:0);
+                shape.reset();
+                shape.moveTo(160,318);
+                shape.lineTo(99,302);
+                shape.quadTo(52,290,82,243);
+                shape.lineTo(174,123);
+                shape.quadTo(207,81,285,79);
+                shape.lineTo(1060,79);
+                shape.quadTo(1148,81,1126,129);
+                shape.lineTo(1036,278);
+                shape.quadTo(1018,314,961,318);
+                shape.close();
+                if (i==2) p.setShader(new LinearGradient(0,80,0,320,new int[]{
+                        0xFF24495C,0xFF143043,0xFF0D2030,0xFF163447},null,Shader.TileMode.CLAMP));
+                path(c,shape,i==0?0x7300080D:i==1?0xFF091620:WHITE,0);
+                p.setShader(null);
+                path(c,shape,i==2?0xFF6D96A7:0xFF1B3C4B,1.8f);
+                c.restore();
+            }
+            poly(c,0xFF416577,1.5f,105,238,193,128,267,95,1085,95);
+            poly(c,0xFF355565,2,1092,141,1008,275,968,298,186,298);
+            line(c,260,330,805,330,0xFF426776,2);
+            line(c,260,323,808,323,0xFF143346,4);
+            glow(c,120,199,62,0x556FDFFF);
+            line(c,97,225,129,184,WHITE,4);
+            line(c,145,164,162,143,0xFFBBEFFB,4);
+            glow(c,1081,209,74,0x66F63850);
+            line(c,1058,239,1094,180,0xFFFF636D,5);
+            line(c,1068,216,1089,182,0xFFFFB199,1.5f);
+        }
+        for(int i=0;i<4;i++) {
+            float x=wheelX[i], y=wheelY[i];
             c.save();
-            if (i==1) { c.translate(0,432); c.scale(1,-1); }
-            bodyHalf(c);
+            c.translate(x,y+(i%2==0?54:69));
+            c.scale(1.3f,.21f);
+            glow(c,0,0,98,0xFF000408);
+            c.restore();
+            float hub=i<2?230:970;
+            float fraction = classic ? (i%2==0 ? .58f : .40f) : (i%2==0 ? .57f : .35f);
+            wheels[i]=new Track(hub,206,hub+(x-hub)*fraction,206+(y-206)*fraction);
+            line(c,hub,206,x,y,0xFF061018,24);
+            line(c,hub,206,x,y,0xFF486379,17);
+            line(c,hub,206,x,y,0xFF162431,11);
+        }
+
+        boolean hybrid = car.kind == VehicleProfile.Kind.HYBRID;
+        engine = car.hasEngine() && car.front()
+                ? (hybrid ? new Track(358,146,304,146,304,206,230,206) : new Track(323,206,230,206)) : null;
+        generator = hybrid ? new Track(467,150,505,150,505,205,529,205) : null;
+        motor = car.hasBattery() && car.front()
+                ? (hybrid ? new Track(332,270,262,270,262,206,230,206) : new Track(332,206,230,206)) : null;
+        cable = motor == null ? null : (hybrid ? new Track(533,235,489,235,489,270,444,270) : new Track(533,206,444,206));
+        rearCable = car.hasBattery() && car.rear() ? new Track(670,206,753,206) : null;
+        rearMotor = rearCable == null ? null : new Track(864,206,970,206);
+        shaft = car.shaft() ? (hybrid ? new Track(472,118,716,118,716,206,753,206)
+                : new Track(498,206,970,206)) : null;
+
+        for (Track t : new Track[]{engine, generator, motor, cable, rearCable, rearMotor, shaft}) {
+            if (t == null) continue;
+            path(c,t.path,0xFF060F17,20);
+            path(c,t.path,0xFF3F5D6A,13);
+            path(c,t.path,0xFF162E3E,9);
+        }
+        for(int x=230;x<=970;x+=740) {
+            dot(c,x,206,22,0xFF020E18,0);
+            dot(c,x,206,18,0xFF637E8F,3);
+            dot(c,x,206,10,0xFF344D60,0);
+        }
+        if (car.hasEngine()) {
+            c.save();
+            c.translate(411,engineY);
+            if (!car.hasBattery()) c.scale(1.42f,1.42f);
+            c.translate(-464,-149);
+            engineCase(c);
             c.restore();
         }
-        for (Track t : routes) {
-            path(c,t.path,0xFF04101A,20);
-            path(c,t.path,0xFF365362,13);
-            path(c,t.path,0xFF142E3B,9);
+        if (motor!=null) machine(c,387,motorY);
+        if (rearMotor!=null) machine(c,809,206);
+        if (car.hasBattery()) pack(c);
+        for(int i=0;i<4;i++) {
+            c.save();
+            wheelTransform(c,i);
+            tire(c);
+            c.restore();
         }
-        dot(c,288,216,24,0xFF081822,0);
-        dot(c,288,216,19,0xFF547180,2);
-        dot(c,288,216,14,0xFF263F4B,0);
-        dot(c,288,216,7,0xFFABC8D2,0);
-        engineCase(c);
-        motorCase(c);
-        batteryCase(c);
     }
 
-    private void bodyHalf(Canvas c) {
-        shape.reset();
-        shape.moveTo(81,216);
-        shape.cubicTo(80,144,90,90,138,69);
-        shape.cubicTo(181,48,302,44,392,44);
-        shape.cubicTo(650,42,941,44,1059,55);
-        shape.cubicTo(1104,59,1117,74,1119,109);
-        shape.lineTo(1122,216);
-        p.setShader(new LinearGradient(0,44,0,216,new int[]{0xFF325A6C,0xFF193847,0xFF112936,0xFF0D202B},null,Shader.TileMode.CLAMP));
-        path(c,shape,WHITE,0);
-        p.setShader(null);
-        path(c,shape,0xFF608A9B,2);
-        shape.reset();
-        shape.moveTo(92,216);
-        shape.cubicTo(94,117,107,91,177,73);
-        shape.cubicTo(320,48,918,53,1060,65);
-        shape.cubicTo(1108,70,1105,85,1109,216);
-        path(c,shape,0xAA80B2C4,1.3f);
-        // Windscreen, belt line, rear quarter glass and two sliding door handles.
-        shape.reset();
-        shape.moveTo(327,216);
-        shape.quadTo(330,102,374,69);
-        shape.lineTo(498,90);
-        shape.quadTo(466,136,468,216);
-        path(c,shape,0x55122A35,0);
-        path(c,shape,0x534D879E,1.6f);
-        poly(c,0xFF0B1C28,0,484,61,795,61,842,83,552,83);
-        poly(c,0xFF254654,0,513,65,608,65,625,78,552,78);
-        poly(c,0xFF203E4D,0,626,65,789,65,815,78,644,78);
-        line(c,561,90,832,90,0x88396473,1.4f);
-        line(c,610,44,612,61,0xFF081721,2);
-        line(c,790,45,794,60,0xFF081721,2);
-        line(c,558,52,593,52,0xFF88A5B0,3);
-        line(c,637,52,671,52,0xFF88A5B0,3);
-        poly(c,0xFF182F3D,0,408,47,422,13,436,9,443,14,442,41,427,49);
-        poly(c,0xFF62909F,1.6f,409,44,422,13,436,9,442,15,438,37);
-        line(c,420,24,424,15,0xFFA8DEEE,2.4f);
-        shape.reset();
-        shape.moveTo(1040,216);
-        shape.quadTo(1040,110,1011,79);
-        shape.lineTo(1068,89);
-        shape.quadTo(1083,125,1085,216);
-        path(c,shape,0xFF0A1B27,0);
-        path(c,shape,0xFF37586A,1.5f);
-        // Lamp clusters and grille.
-        glow(c,122,110,74,0x6736BFFF);
-        poly(c,0xFF0C212C,0,95,148,104,108,131,82,191,67,170,104,139,112);
-        poly(c,0xFF6AC4E5,3,102,135,118,99,143,84,180,73);
-        poly(c,0xFFF2FEFF,4,109,124,122,102,144,90,166,83);
-        line(c,121,125,152,102,0xFFA7ECFF,2);
-        for (int j=0;j<5;j++) line(c,88+j*5,216,91+j*5,154+j*2,0x995B8696,2);
-        line(c,127,216,130,148,0xFF41616E,1.5f);
-        line(c,130,148,192,103,0xFF41616E,1.5f);
-        glow(c,1100,100,60,0x55FF5053);
-        poly(c,0xFF6E303D,0,1064,61,1103,72,1114,94,1116,152,1097,132,1083,88);
-        poly(c,0xFFFF6469,4,1070,67,1099,78,1108,96,1111,136);
-        line(c,1097,90,1101,121,0xFFFFABA1,2.2f);
-        // Axle hardware. The rear remains neutral without measured E-Four data.
-        for (int x=288; x<=942; x+=654) {
-            box(c,x-71,20,142,91,25,0xFF06131D,0);
-            box(c,x-73,18,146,96,26,0x883D6376,2);
-            box(c,x-14,84,28,47,5,0xFF465C67,0);
-            box(c,x-9,94,18,40,4,0xFF122834,0);
-            for (int k=0;k<4;k++) line(c,x-13,109+k*5,x+13,109+k*5,0xFF778D97,2);
-            metal(c,x-61,23,122,78,18,0xFF526472,0xFF273640,0xFF0B1119,0xFF354D5B,0xFF08121B);
-            box(c,x-61,23,122,78,18,0xFFA3B3C0,1.4f);
-            for(int k=0;k<3;k++) line(c,x-58,44+k*18,x+58,44+k*18,0xFF050C14,3);
+    private void wheelTransform(Canvas c,int i) {
+        c.translate(wheelX[i],wheelY[i]);
+        float size=classic?.89f:(i%2==0?.79f:1.04f);
+        c.scale(size,size);
+        c.rotate(classic?0:-7);
+        c.scale(.95f,classic?.84f:.91f);
+    }
+
+    private void tire(Canvas c) {
+        // Cross-section of the shoulder, tread grooves and bevelled rim.
+        float depth = classic ? 0 : 19;
+        for(int i=0;i<28;i++) {
+            float u = (27-i)/27f;
+            int edge = i%7==3 ? 0xFF0C131B : 0xFF465564;
+            p.setShader(new LinearGradient(0,-95,0,72,new int[]{edge,0xFF1A222C,0xFF10161E,0xFF080B0E},null,Shader.TileMode.CLAMP));
+            dot(c,depth*u,-22*u,75,WHITE,0);
+            p.setShader(null);
         }
-        line(c,942,130,942,216,0xFF071520,17);
-        line(c,942,130,942,216,0xFF486675,8);
-        line(c,942,130,942,216,0xFF172F3A,4);
-        box(c,927,194,30,22,4,0xFF35505D,0);
-        line(c,920,206,963,206,0xFF637985,3);
+        p.setShader(new RadialGradient(-12,-27,101,0xFF4A5464,0xFF070B11,Shader.TileMode.CLAMP));
+        dot(c,0,0,74,WHITE,0);
+        p.setShader(null);
+        dot(c,0,0,74,0xFF51616D,1);
+        dot(c,0,0,69,0xFF161E28,2);
+        dot(c,0,0,59,0xFF080F17,3);
+        p.setShader(new LinearGradient(0,-55,0,55,new int[]{
+                0xFFF3FDFF,0xFF8398AB,0xFF485F74,0xFFCCD5DD,0xFF617182},null,Shader.TileMode.CLAMP));
+        dot(c,0,0,53,WHITE,6);
+        p.setShader(null);
+        dot(c,0,0,50,0xFF050E17,0);
+        dot(c,0,0,38,0xFF344252,0);
+        dot(c,0,0,35,0xFF84909B,1.5f);
+        dot(c,0,0,31,0xFF566879,3);
+        dot(c,0,0,26,0xFF1D2D40,8);
+        box(c,24,-18,14,34,6,0xFFC16248,0);
+        line(c,33,-11,33,10,0xFFFFBA78,2);
+    }
+
+    private void rim(Canvas c,int i,float activity,int color) {
+        c.save();
+        wheelTransform(c,i);
+        dot(c,0,0,55,fade(color,.15f*activity),11);
+        dot(c,0,0,54,fade(color,activity),2.6f);
+        c.rotate(-tread);
+        for (int j=0;j<5;j++) {
+            line(c,0,-12,-12,-47,0xFF111C26,12);
+            line(c,0,-12,12,-47,0xFF111C26,12);
+            line(c,-1,-11,-13,-47,0xFF839BAF,7);
+            line(c,1,-11,13,-47,0xFFB2C7D9,7);
+            line(c,-2,-14,-13,-48,0xFFDCEBF6,2.4f);
+            line(c,1,-14,12,-48,0xFFFFFFFF,2.4f);
+            c.rotate(72);
+        }
+        dot(c,0,0,17,0xFF74899A,0);
+        dot(c,0,0,15,0xFF273946,0);
+        for (int j=0;j<5;j++) {
+            dot(c,0,11,2.2f,0xFFE5F5FF,0);
+            c.rotate(72);
+        }
+        dot(c,0,0,6,mix(0xFF9DABB6,color,activity),0);
+        c.restore();
+    }
+
+    private void machine(Canvas c, float x,float y) {
+        c.save();
+        c.translate(x-464,y-283);
+        motorCase(c);
+        c.restore();
+    }
+
+    private void pack(Canvas c) {
+        box(c,530,155,148,125,14,0x8804070F,0);
+        metal(c,530,149,140,123,12,0xFFCED8DD,0xFF8195A2,0xFF324254,0xFF132437,0xFF657D8C);
+        poly(c,0xFF8DA8B8,0,533,152,549,135,666,135,670,150);
+        for(int i=0;i<7;i++) line(c,553+i*16,139,546+i*16,146,0xFF445D6B,3);
+        box(c,535,152,130,110,10,0xFF182A3A,0);
+        box(c,540,160,120,94,5,0xFF05111A,0);
+        for(int i=0;i<10;i++) {
+            metal(c,545+i*11.2f,165,8.5f,84,2,0xFF486172,0xFF203445,0xFF2D4355);
+        }
+        bolt(c,538,157); bolt(c,662,157); bolt(c,538,259); bolt(c,662,259);
     }
 
     private void bolt(Canvas c,float x,float y) {
@@ -466,88 +595,90 @@ public final class EnergyFlowView extends View {
         dot(c,464,283,13,0xFF0E202D,0);
     }
 
-    private void batteryCase(Canvas c) {
-        box(c,682,155,192,131,17,0x9900060C,0);
-        metal(c,676,193,23,46,5,0xFFE3F0F8,0xFF697E8C,0xFF33434C);
-        metal(c,687,155,180,122,14,0xFFE1EFF6,0xFF8DA6B3,0xFF4A6371,0xFF263B49,0xFF78919F);
-        box(c,692,160,170,112,11,0xFF203745,0);
-        box(c,699,172,156,88,7,0xFF07161F,0);
-        for (int j=0;j<10;j++) {
-            int x = 704+15*j;
-            metal(c,x,177,11,78,2,0xFF415766,0xFF203542,0xFF2C4150);
-            line(c,x+1,166,x+9,166,0xFF8196A3,2);
-            line(c,x+1,266,x+9,266,0xFF607887,2);
+    private void liveChassis(Canvas c) {
+        float gas=level[GAS], ice=level[ENGINE], ev=level[DRIVE];
+        float regen=level[RETURN], charge=level[CHARGE];
+        beam(c,engine,ICE,ice,false,0);
+        beam(c,shaft,ICE,ice,false,0);
+        beam(c,generator,REGEN,charge,false,0);
+        electricPath(c,cable,motor,ev,regen);
+        electricPath(c,rearCable,rearMotor,ev,regen);
+        if (car.shaft() && rearMotor!=null) beam(c,rearMotor,ICE,ice,false,shaft.length);
+
+        for (int i=0;i<4;i++) {
+            boolean front = i<2;
+            boolean driven = front ? car.front() : car.rear();
+            float fuel = front ? (engine == null ? 0 : ice) : (shaft == null ? 0 : ice);
+            float forward = driven ? Math.max(fuel,ev) : 0;
+            float reverse = driven ? regen : 0;
+            float active = Math.max(forward,reverse);
+            int color = mix(fuel > ev ? ICE : EV,0xFFE0F4FF,Math.min(fuel,ev));
+            beam(c,wheels[i],color,forward,false,0);
+            beam(c,wheels[i],REGEN,reverse,true,0);
+            color = mix(color,REGEN,reverse);
+            if (i%2 == 1) {
+                float x=front?230:970;
+                dot(c,x,206,20,0xFF0D2330,0);
+                dot(c,x,206,18,0xFF456073,3);
+                dot(c,x,206,20,fade(color,.18f*active),9);
+                dot(c,x,206,18,fade(color,active),3);
+                dot(c,x,206,8,fade(color,active),0);
+            }
+            rim(c,i,active,color);
         }
-        bolt(c,696,165); bolt(c,857,165); bolt(c,696,267); bolt(c,857,267);
+
+        if (car.hasEngine()) {
+            c.save();
+            c.translate(411,engineY);
+            if (!car.hasBattery()) c.scale(1.42f,1.42f);
+            box(c,-62,-38,123,78,13,fade(ICE,gas*.18f),8);
+            box(c,-62,-38,123,78,13,fade(ICE,gas),2);
+            c.rotate(rotor,30,-2);
+            line(c,24,-2,36,-2,mix(MUTED,ICE,gas),3);
+            c.restore();
+            text(c,"ДВС",411,engineY-(car.hasBattery()?59:83),22,mix(MUTED,ICE,gas),BOLD);
+        }
+        if (motor!=null) spin(c,387,motorY,"Передний мотор");
+        if (rearMotor!=null) spin(c,809,206,"Задний мотор");
+        if (car.hasBattery()) {
+            int cells = soc < 25 ? ICE : REGEN;
+            for(int i=0;i<10;i++) {
+                float amount=Math.min(1,soc*.1f-i);
+                if (amount<=0) break;
+                float x=545+i*11.2f;
+                box(c,x,165,amount*8.5f,84,2,fade(cells,.9f),0);
+                line(c,x+1,167,x+1,246,fade(WHITE,.54f*amount),1.4f);
+                box(c,x,211,amount*8.5f,38,1,0x20001632,0);
+            }
+            float pulse=.5f+.5f*(float)Math.sin(phase*Math.PI/96);
+            box(c,530,149,140,123,12,fade(REGEN,Math.max(regen,charge)*(.55f+.45f*pulse)),3);
+            text(c,percent,600,108,36,knownSoc ? cells : MUTED,BOLD);
+            text(c,"Батарея",600,302,22,WHITE,MEDIUM);
+        }
     }
 
-    private void liveChassis(Canvas c) {
-        for(int x=288;x<=942;x+=654) for(int y=62;y<=370;y+=308) {
-            for(int j=0;j<9;j++) {
-                float u=x-42+j*12-tread;
-                line(c,u,y-31,u-6,y-21,0xBB050C13,3);
-                line(c,u-6,y-15,u-2,y-3,0x88111920,3);
-                line(c,u-2,y+3,u-6,y+15,0xAA050C13,3);
-                line(c,u-6,y+21,u,y+31,0xBB050C13,3);
-            }
-            line(c,x-50,y-35,x+50,y-35,0xAA8C9DA8,1.3f);
-        }
-        float ice = level[ENGINE], ev = level[DRIVE], regen = level[RETURN], charge = level[CHARGE];
-        beam(c,engine,ICE,ice,false,0);
-        beam(c,motor,EV,ev,false,cable.length);
-        beam(c,cable,EV,ev,false,0);
-        beam(c,generator,ICE,charge,false,0);
-        beam(c,refill,REGEN,charge,false,generator.length);
-        beam(c,motor,REGEN,regen,true,upper.length);
-        beam(c,cable,REGEN,regen,true,upper.length+motor.length);
+    private void electricPath(Canvas c,Track supply,Track output,float drive,float regen) {
+        if (supply==null) return;
+        beam(c,supply,EV,drive,false,0);
+        beam(c,output,EV,drive,false,supply.length);
+        beam(c,output,REGEN,regen,true,0);
+        beam(c,supply,REGEN,regen,true,output.length);
+    }
 
-        float forward = Math.max(ice,ev);
-        int axle = mix(ice > ev ? ICE : EV,0xFFD8F4FF,Math.min(ice,ev));
-        beam(c,upper,axle,forward,false,motor.length+cable.length);
-        beam(c,lower,axle,forward,false,motor.length+cable.length);
-        beam(c,upper,REGEN,regen,true,0);
-        beam(c,lower,REGEN,regen,true,0);
-        float drive = Math.max(forward,regen);
-        int hub = mix(axle,REGEN,regen);
-        dot(c,288,216,25,fade(hub,drive*.14f),0);
-        dot(c,288,216,18,fade(hub,drive),3);
-        dot(c,288,216,8,fade(hub,drive),0);
-        line(c,257,100,319,100,fade(hub,drive),3);
-        line(c,257,332,319,332,fade(hub,drive),3);
-
-        float gas=level[GAS], electric=level[ELECTRIC];
-        int coil = mix(EV,REGEN,regen);
-        box(c,402,111,123,78,13,fade(ICE,gas*.18f),8);
-        box(c,402,111,123,78,13,fade(ICE,gas),2);
+    private void spin(Canvas c,float x,float y,String label) {
+        float activity = level[ELECTRIC];
+        int coil = mix(EV,REGEN,level[RETURN]);
+        dot(c,x,y,41,fade(coil,activity*.16f),10);
+        dot(c,x,y,40,fade(coil,activity),2.6f);
         c.save();
-        c.rotate(rotor,494,147);
-        line(c,488,147,500,147,mix(MUTED,ICE,gas),3);
-        c.restore();
-        dot(c,464,283,41,fade(coil,electric*.16f),10);
-        dot(c,464,283,40,fade(coil,electric),2.6f);
-        c.save();
-        c.rotate(tread*10,464,283);
+        c.translate(x,y);
+        c.rotate(-tread*2);
         for(int i=0;i<3;i++) {
-            line(c,464,282,464,274,mix(MUTED,coil,electric),4);
-            c.rotate(120,464,283);
+            line(c,0,-1,0,-9,mix(MUTED,coil,activity),4);
+            c.rotate(120);
         }
         c.restore();
-        int cells = soc < 25 ? ICE : REGEN;
-        for(int i=0;i<10;i++) {
-            float amount = Math.min(1,soc*.1f-i);
-            if (amount<=0) break;
-            float x=704+15*i;
-            box(c,x,177,amount*11,78,2,fade(cells,.85f),0);
-            line(c,x,180,x,252,fade(WHITE,.52f*amount),1.6f);
-            box(c,x,222,amount*11,33,1,0x20001632,0);
-        }
-        float incoming = Math.max(regen,charge);
-        float pulse = .5f + .5f * (float)Math.sin(phase*Math.PI/96);
-        box(c,687,155,180,122,14,fade(REGEN,incoming*(.55f+.45f*pulse)),3);
-        text(c,"ДВС",464,91,22,mix(MUTED,ICE,gas),BOLD);
-        text(c,"Электромотор",464,349,21,mix(MUTED,coil,electric),BOLD);
-        text(c,percent,777,137,35,valid ? cells : MUTED,BOLD);
-        text(c,"Батарея",777,310,22,WHITE,MEDIUM);
+        text(c,label,x,y+(y>260?94:-65),21,mix(MUTED,coil,activity),BOLD);
     }
 
     private static int mix(int a,int b,float f) {
@@ -568,9 +699,6 @@ public final class EnergyFlowView extends View {
             measure = new PathMeasure(path,false);
             length = measure.getLength();
         }
-        Track(float x,float y,float cornerX,float cornerY,float endX,float endY) {
-            this(x,y,cornerX,cornerY,cornerX,endY,endX,endY);
-        }
         Track(float x,float y,float u,float v,float a,float b,float endX,float endY) {
             path.moveTo(x,y);
             path.lineTo(u-Math.signum(u-x)*18,v);
@@ -588,7 +716,7 @@ public final class EnergyFlowView extends View {
     private final float[] pos=new float[2], tangent=new float[2];
 
     private void beam(Canvas c,Track t,int color,float strength,boolean reverse,float offset) {
-        if (strength<.01f) return;
+        if (t == null || strength<.01f) return;
         path(c,t.path,fade(color,.08f*strength),28);
         path(c,t.path,fade(color,.19f*strength),16);
         path(c,t.path,fade(color,.6f*strength),7);
@@ -599,7 +727,10 @@ public final class EnergyFlowView extends View {
             c.save();
             c.translate(pos[0],pos[1]);
             c.rotate((float)Math.toDegrees(Math.atan2(tangent[1],tangent[0]))+(reverse?180:0));
-            line(c,-24,0,-5,0,fade(color,a*.46f),5);
+            if (classic) {
+                box(c,-21,-3,6,6,1,fade(color,a*.65f),0);
+                box(c,-12,-3,6,6,1,fade(color,a),0);
+            } else line(c,-15,0,-5,0,fade(color,a*.46f),5);
             line(c,-14,0,0,0,fade(WHITE,a*.74f),2);
             path(c,arrow,fade(color,a),6);
             path(c,arrow,fade(WHITE,a),3.2f);

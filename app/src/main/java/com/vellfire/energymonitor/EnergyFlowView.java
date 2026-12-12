@@ -26,7 +26,7 @@ public final class EnergyFlowView extends View {
     private static final String[] OBD_LABELS = {"Скорость", "Обороты", "Нагрузка", "Питание ЭБУ", "Дроссель", "Темп. ОЖ"};
     private static final String[] OBD_UNITS = {"км/ч", "об/мин", "%", "В", "%", "°C"};
     private VehicleProfile car = VehicleProfile.VELLFIRE;
-    private boolean classic, standard, knownSoc;
+    private boolean topView, standard, knownSoc;
     private Track engine, motor, cable, generator, rearCable, rearMotor, shaft;
     private final Track[] wheels = new Track[4];
     private final float[] wheelX = new float[4];
@@ -57,9 +57,9 @@ public final class EnergyFlowView extends View {
         return String.format(Locale.getDefault(), "%.1f", v);
     }
 
-    void configure(VehicleProfile profile, boolean straight) {
+    void configure(VehicleProfile profile, boolean overhead) {
         car = profile;
-        classic = straight;
+        topView = overhead;
         rebuild();
     }
 
@@ -357,25 +357,114 @@ public final class EnergyFlowView extends View {
         }
     }
 
-    // Front is on the left. The distant pair is smaller and shifted along
-    // the axle projection. The straight view keeps the same functional graph.
+    private void bodyHalf(Canvas c) {
+        shape.reset();
+        shape.moveTo(81,216);
+        shape.cubicTo(80,144,90,90,138,69);
+        shape.cubicTo(181,48,302,44,392,44);
+        shape.cubicTo(650,42,941,44,1059,55);
+        shape.cubicTo(1104,59,1117,74,1119,109);
+        shape.lineTo(1122,216);
+        p.setShader(new LinearGradient(0,44,0,216,new int[]{0xFF325A6C,0xFF193847,0xFF112936,0xFF0D202B},null,Shader.TileMode.CLAMP));
+        path(c,shape,WHITE,0);
+        p.setShader(null);
+        path(c,shape,0xFF608A9B,2);
+        shape.reset();
+        shape.moveTo(92,216);
+        shape.cubicTo(94,117,107,91,177,73);
+        shape.cubicTo(320,48,918,53,1060,65);
+        shape.cubicTo(1108,70,1105,85,1109,216);
+        path(c,shape,0xAA80B2C4,1.3f);
+        // Windscreen, belt line, rear quarter glass and two sliding door handles.
+        shape.reset();
+        shape.moveTo(327,216);
+        shape.quadTo(330,102,374,69);
+        shape.lineTo(498,90);
+        shape.quadTo(466,136,468,216);
+        path(c,shape,0x55122A35,0);
+        path(c,shape,0x534D879E,1.6f);
+        poly(c,0xFF0B1C28,0,484,61,795,61,842,83,552,83);
+        poly(c,0xFF254654,0,513,65,608,65,625,78,552,78);
+        poly(c,0xFF203E4D,0,626,65,789,65,815,78,644,78);
+        line(c,561,90,832,90,0x88396473,1.4f);
+        line(c,610,44,612,61,0xFF081721,2);
+        line(c,790,45,794,60,0xFF081721,2);
+        line(c,558,52,593,52,0xFF88A5B0,3);
+        line(c,637,52,671,52,0xFF88A5B0,3);
+        poly(c,0xFF182F3D,0,408,47,422,13,436,9,443,14,442,41,427,49);
+        poly(c,0xFF62909F,1.6f,409,44,422,13,436,9,442,15,438,37);
+        line(c,420,24,424,15,0xFFA8DEEE,2.4f);
+        shape.reset();
+        shape.moveTo(1040,216);
+        shape.quadTo(1040,110,1011,79);
+        shape.lineTo(1068,89);
+        shape.quadTo(1083,125,1085,216);
+        path(c,shape,0xFF0A1B27,0);
+        path(c,shape,0xFF37586A,1.5f);
+        // Lamp clusters and grille.
+        glow(c,122,110,74,0x6736BFFF);
+        poly(c,0xFF0C212C,0,95,148,104,108,131,82,191,67,170,104,139,112);
+        poly(c,0xFF6AC4E5,3,102,135,118,99,143,84,180,73);
+        poly(c,0xFFF2FEFF,4,109,124,122,102,144,90,166,83);
+        line(c,121,125,152,102,0xFFA7ECFF,2);
+        for (int j=0;j<5;j++) line(c,88+j*5,216,91+j*5,154+j*2,0x995B8696,2);
+        line(c,127,216,130,148,0xFF41616E,1.5f);
+        line(c,130,148,192,103,0xFF41616E,1.5f);
+        glow(c,1100,100,60,0x55FF5053);
+        poly(c,0xFF6E303D,0,1064,61,1103,72,1114,94,1116,152,1097,132,1083,88);
+        poly(c,0xFFFF6469,4,1070,67,1099,78,1108,96,1111,136);
+        line(c,1097,90,1101,121,0xFFFFABA1,2.2f);
+        // Axle hardware.
+        for (int x=230; x<=970; x+=740) {
+            box(c,x-71,20,142,91,25,0xFF06131D,0);
+            box(c,x-73,18,146,96,26,0x883D6376,2);
+            box(c,x-14,84,28,47,5,0xFF465C67,0);
+            box(c,x-9,94,18,40,4,0xFF122834,0);
+            for (int k=0;k<4;k++) line(c,x-13,109+k*5,x+13,109+k*5,0xFF778D97,2);
+            metal(c,x-61,23,122,78,18,0xFF526472,0xFF273640,0xFF0B1119,0xFF354D5B,0xFF08121B);
+            box(c,x-61,23,122,78,18,0xFFA3B3C0,1.4f);
+            for(int k=0;k<3;k++) line(c,x-58,44+k*18,x+58,44+k*18,0xFF050C14,3);
+        }
+    }
+
+    private void topWheel(Canvas c, int i, float activity, int color) {
+        float x=wheelX[i], y=i%2==0?62:370;
+        for(int j=0;j<9;j++) {
+            float u=x-42+j*12-(tread % 12);
+            line(c,u,y-31,u-6,y-21,0xBB050C13,3);
+            line(c,u-6,y-15,u-2,y-3,0x88111920,3);
+            line(c,u-2,y+3,u-6,y+15,0xAA050C13,3);
+            line(c,u-6,y+21,u,y+31,0xBB050C13,3);
+        }
+        line(c,x-50,y-35,x+50,y-35,0xAA8C9DA8,1.3f);
+        float inner = i%2==0?101:331;
+        line(c,x-40,inner,x+40,inner,fade(color,activity),3);
+    }
+
     private void chassis(Canvas c) {
         engineY = car.hasBattery() ? 146 : 206;
         motorY = car.hasEngine() ? 270 : 206;
-        wheelX[0] = classic ? 230 : 282;
-        wheelX[1] = classic ? 230 : 178;
-        wheelX[2] = classic ? 970 : 1022;
-        wheelX[3] = classic ? 970 : 918;
+        wheelX[0] = topView ? 230 : 282;
+        wheelX[1] = topView ? 230 : 178;
+        wheelX[2] = topView ? 970 : 1022;
+        wheelX[3] = topView ? 970 : 918;
         c.save();
         c.scale(1,.5f);
         glow(c,600,444,810,0xFF1E455D);
         c.restore();
-        // Ground grid, cutaway deck and a rim of reflected light.
-        for(int x=-200; x<=1520; x+=78) {
-            line(c,600+(x-600)*.72f+(classic?0:123),4,x-(classic?0:114),427,0x28507890,1);
-        }
-        for(int i=0;i<10;i++) line(c,-140,17+i*23+i*i*2.35f,1360,17+i*23+i*i*2.35f,0x25577C94,1);
-        if (!classic) {
+        if (topView) {
+            for (int x=0;x<=1200;x+=32) for (int y=8;y<432;y+=32)
+                dot(c,x,y,1,0x324C8296,0);
+            bodyHalf(c);
+            c.save();
+            c.translate(0,432);
+            c.scale(1,-1);
+            bodyHalf(c);
+            c.restore();
+        } else {
+            for(int x=-200; x<=1520; x+=78)
+                line(c,723+(x-600)*.72f,4,x-114,427,0x20507890,1);
+            for(int i=0;i<10;i++) line(c,-140,17+i*23+i*i*2.35f,1360,17+i*23+i*i*2.35f,0x23577C94,1);
             for(int i=0;i<3;i++) {
                 c.save();
                 c.translate(0, i==0?25:i==1?14:0);
@@ -402,21 +491,47 @@ public final class EnergyFlowView extends View {
             line(c,260,330,805,330,0xFF426776,2);
             line(c,260,323,808,323,0xFF143346,4);
             glow(c,120,199,62,0x556FDFFF);
-            line(c,97,225,129,184,WHITE,4);
-            line(c,145,164,162,143,0xFFBBEFFB,4);
+            // Projected hood, split running lights, side glass and sills.
+            poly(c,0xFF071726,0,85,242,116,194,163,168,141,206);
+            poly(c,0xFFCAFAFF,4,91,232,119,197,159,174);
+            line(c,113,216,139,200,0xFF79DEFF,3);
+            poly(c,0xFF102536,0,137,171,176,122,222,101,194,139);
+            poly(c,0xFFE9FBFF,4,145,161,181,121,212,108);
+            poly(c,0xFF456577,1.8f,97,250,146,238,216,138);
+            poly(c,0xFF0A1926,0,328,298,413,314,823,314,863,298);
+            poly(c,0xFF39586A,0,369,301,426,310,578,310,567,301);
+            poly(c,0xFF314E60,0,586,301,597,310,737,310,742,301);
+            poly(c,0xFF304F65,0,751,301,746,310,811,310,834,301);
+            line(c,508,323,542,323,0xFF88A5B0,2);
+            line(c,617,323,651,323,0xFF88A5B0,2);
+            poly(c,0xFF0A1C2A,0,803,95,971,95,925,122,846,122);
+            poly(c,0xFF426379,1.5f,803,95,846,122,925,122,971,95);
+            poly(c,0xFF163448,0,326,313,327,339,317,346,295,339,305,316);
+            poly(c,0xFF769DAA,2,326,313,327,339,317,346,295,339,305,316);
+            line(c,302,338,314,342,0xFFE8FCFF,2);
+            poly(c,0xFF522E40,0,1095,165,1104,175,1049,255,1030,270,1044,225);
             glow(c,1081,209,74,0x66F63850);
-            line(c,1058,239,1094,180,0xFFFF636D,5);
+            poly(c,0xFFFF636D,5,1094,180,1057,239,1037,258);
+            line(c,1048,230,1077,186,0xFFFF7982,2.2f);
             line(c,1068,216,1089,182,0xFFFFB199,1.5f);
         }
         for(int i=0;i<4;i++) {
             float x=wheelX[i], y=wheelY[i];
+            if (topView) {
+                float inner = i%2==0 ? 101 : 331;
+                wheels[i]=new Track(x,206,x,inner);
+                line(c,x,206,x,inner,0xFF061018,18);
+                line(c,x,206,x,inner,0xFF486379,12);
+                line(c,x,206,x,inner,0xFF162431,7);
+                continue;
+            }
             c.save();
             c.translate(x,y+(i%2==0?54:69));
             c.scale(1.3f,.21f);
             glow(c,0,0,98,0xFF000408);
             c.restore();
             float hub=i<2?230:970;
-            float fraction = classic ? (i%2==0 ? .58f : .40f) : (i%2==0 ? .57f : .35f);
+            float fraction = i%2==0 ? .57f : .35f;
             wheels[i]=new Track(hub,206,hub+(x-hub)*fraction,206+(y-206)*fraction);
             line(c,hub,206,x,y,0xFF061018,24);
             line(c,hub,206,x,y,0xFF486379,17);
@@ -457,6 +572,7 @@ public final class EnergyFlowView extends View {
         if (motor!=null) machine(c,387,motorY);
         if (rearMotor!=null) machine(c,809,206);
         if (car.hasBattery()) pack(c);
+        if (topView) return;
         for(int i=0;i<4;i++) {
             c.save();
             wheelTransform(c,i);
@@ -467,15 +583,15 @@ public final class EnergyFlowView extends View {
 
     private void wheelTransform(Canvas c,int i) {
         c.translate(wheelX[i],wheelY[i]);
-        float size=classic?.89f:(i%2==0?.79f:1.04f);
+        float size=i%2==0?.79f:1.04f;
         c.scale(size,size);
-        c.rotate(classic?0:-7);
-        c.scale(.95f,classic?.84f:.91f);
+        c.rotate(-7);
+        c.scale(.95f,.91f);
     }
 
     private void tire(Canvas c) {
         // Cross-section of the shoulder, tread grooves and bevelled rim.
-        float depth = classic ? 0 : 19;
+        float depth = 19;
         for(int i=0;i<28;i++) {
             float u = (27-i)/27f;
             int edge = i%7==3 ? 0xFF0C131B : 0xFF465564;
@@ -624,7 +740,8 @@ public final class EnergyFlowView extends View {
                 dot(c,x,206,18,fade(color,active),3);
                 dot(c,x,206,8,fade(color,active),0);
             }
-            rim(c,i,active,color);
+            if (topView) topWheel(c,i,active,color);
+            else rim(c,i,active,color);
         }
 
         if (car.hasEngine()) {
@@ -636,7 +753,7 @@ public final class EnergyFlowView extends View {
             c.rotate(rotor,30,-2);
             line(c,24,-2,36,-2,mix(MUTED,ICE,gas),3);
             c.restore();
-            text(c,"ДВС",411,engineY-(car.hasBattery()?59:83),22,mix(MUTED,ICE,gas),BOLD);
+            text(c,"ДВС",411,engineY-(car.hasBattery()?(topView?54:78):83),22,mix(MUTED,ICE,gas),BOLD);
         }
         if (motor!=null) spin(c,387,motorY,"Передний мотор");
         if (rearMotor!=null) spin(c,809,206,"Задний мотор");
@@ -652,8 +769,8 @@ public final class EnergyFlowView extends View {
             }
             float pulse=.5f+.5f*(float)Math.sin(phase*Math.PI/96);
             box(c,530,149,140,123,12,fade(REGEN,Math.max(regen,charge)*(.55f+.45f*pulse)),3);
-            text(c,percent,600,108,36,knownSoc ? cells : MUTED,BOLD);
-            text(c,"Батарея",600,302,22,WHITE,MEDIUM);
+            text(c,percent,600,topView?119:123,topView?31:33,knownSoc ? cells : MUTED,BOLD);
+            text(c,"Батарея",600,topView?302:294,21,WHITE,MEDIUM);
         }
     }
 
@@ -678,7 +795,7 @@ public final class EnergyFlowView extends View {
             c.rotate(120);
         }
         c.restore();
-        text(c,label,x,y+(y>260?94:-65),21,mix(MUTED,coil,activity),BOLD);
+        text(c,label,x+(y>260?16:0),y+(y>260?(topView?69:96):-65),21,mix(MUTED,coil,activity),BOLD);
     }
 
     private static int mix(int a,int b,float f) {
@@ -727,10 +844,7 @@ public final class EnergyFlowView extends View {
             c.save();
             c.translate(pos[0],pos[1]);
             c.rotate((float)Math.toDegrees(Math.atan2(tangent[1],tangent[0]))+(reverse?180:0));
-            if (classic) {
-                box(c,-21,-3,6,6,1,fade(color,a*.65f),0);
-                box(c,-12,-3,6,6,1,fade(color,a),0);
-            } else line(c,-15,0,-5,0,fade(color,a*.46f),5);
+            line(c,-15,0,-5,0,fade(color,a*.46f),5);
             line(c,-14,0,0,0,fade(WHITE,a*.74f),2);
             path(c,arrow,fade(color,a),6);
             path(c,arrow,fade(WHITE,a),3.2f);

@@ -40,7 +40,7 @@ public class MainActivity extends AppCompatActivity implements ObdManager.ObdLis
 
     private EnergyFlowView energyFlowView;
     private Button btnToggleDemo, btnConnectObd;
-    private boolean demo, classic;
+    private boolean demo, topView;
     private VehicleProfile profile;
 
     private ObdManager obdManager;
@@ -57,9 +57,9 @@ public class MainActivity extends AppCompatActivity implements ObdManager.ObdLis
         setContentView(R.layout.activity_main);
 
         profile = VehicleProfile.restore(getPreferences(MODE_PRIVATE).getString("car", ""));
-        classic = getPreferences(MODE_PRIVATE).getBoolean("classic", false);
+        topView = getPreferences(MODE_PRIVATE).getBoolean("classic", false);
         initViews();
-        energyFlowView.configure(profile, classic);
+        energyFlowView.configure(profile, topView);
         obdManager = new ObdManager(this, this, profile);
 
         setupButtons();
@@ -86,25 +86,39 @@ public class MainActivity extends AppCompatActivity implements ObdManager.ObdLis
         Button camera = headerButton("Сменить ракурс");
         car.setOnClickListener(v -> chooseCar());
         camera.setOnClickListener(v -> {
-            classic = !classic;
-            getPreferences(MODE_PRIVATE).edit().putBoolean("classic", classic).apply();
-            energyFlowView.configure(profile, classic);
+            topView = !topView;
+            getPreferences(MODE_PRIVATE).edit().putBoolean("classic", topView).apply();
+            energyFlowView.configure(profile, topView);
         });
-        energyFlowView.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> {
-            float scale = EnergyFlowView.uiScale(r - l, b - t);
-            placeButton(car, r - l, scale, 12, 292);
-            placeButton(camera, r - l, scale, 760, 100);
-            placeButton(btnToggleDemo, r - l, scale, 860, 156);
-            placeButton(btnConnectObd, r - l, scale, 1016, 156);
-        });
+        android.widget.FrameLayout root = (android.widget.FrameLayout) energyFlowView.getParent();
+        root.removeView(btnToggleDemo);
+        root.removeView(btnConnectObd);
+        // Set bounds before measuring any child, including the first frame after launch.
+        android.widget.FrameLayout controls = new android.widget.FrameLayout(this) {
+            @Override protected void onMeasure(int widthSpec, int heightSpec) {
+                int w = MeasureSpec.getSize(widthSpec);
+                float scale = EnergyFlowView.uiScale(w, MeasureSpec.getSize(heightSpec));
+                placeButton(car, w, scale, 25, 16, 270, 62);
+                placeButton(camera, w, scale, 770, 19, 83, 56);
+                placeButton(btnToggleDemo, w, scale, 867, 19, 142, 56);
+                placeButton(btnConnectObd, w, scale, 1023, 19, 143, 56);
+                super.onMeasure(widthSpec, heightSpec);
+            }
+        };
+        for (Button button : new Button[]{car, camera, btnToggleDemo, btnConnectObd}) {
+            controls.addView(button, new android.widget.FrameLayout.LayoutParams(0, 0));
+        }
+        root.addView(controls, new android.widget.FrameLayout.LayoutParams(-1, -1));
     }
 
-    private static void placeButton(Button button, int width, float scale, int x, int w) {
-        android.widget.FrameLayout.LayoutParams lp = new android.widget.FrameLayout.LayoutParams(
-                Math.round(w * scale), Math.round(90 * scale));
+    private static void placeButton(Button button, int width, float scale, int x, int y, int w, int h) {
+        android.widget.FrameLayout.LayoutParams lp =
+                (android.widget.FrameLayout.LayoutParams) button.getLayoutParams();
         lp.gravity = android.view.Gravity.TOP | android.view.Gravity.LEFT;
         lp.leftMargin = Math.round(width * .5f + (x - 600) * scale);
-        button.setLayoutParams(lp);
+        lp.topMargin = Math.round(y * scale);
+        lp.width = Math.round(w * scale);
+        lp.height = Math.round(h * scale);
     }
 
     private Button headerButton(String label) {
@@ -114,7 +128,6 @@ public class MainActivity extends AppCompatActivity implements ObdManager.ObdLis
         android.util.TypedValue bg = new android.util.TypedValue();
         getTheme().resolveAttribute(android.R.attr.selectableItemBackground, bg, true);
         button.setBackgroundResource(bg.resourceId);
-        ((android.widget.FrameLayout) energyFlowView.getParent()).addView(button);
         return button;
     }
 
@@ -133,7 +146,7 @@ public class MainActivity extends AppCompatActivity implements ObdManager.ObdLis
                     getPreferences(MODE_PRIVATE).edit().putString("car", profile.name()).apply();
                     obdManager = new ObdManager(this, this, profile);
                     energyFlowView.waiting(false);
-                    energyFlowView.configure(profile, classic);
+                    energyFlowView.configure(profile, topView);
                     demoStep = 0;
                     startDemoMode();
                 })
